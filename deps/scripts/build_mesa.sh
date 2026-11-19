@@ -10,12 +10,14 @@ export PATH="$DEPS_ROOT/venv/bin:$PATH"
 PREFIX="$(prefix_for "$ARCH")"
 B="$DEPS_ROOT/work/build/mesa-$ARCH"
 rm -rf "$B"
+CROSS=()
+[ "$ARCH" != "$(uname -m)" ] && CROSS=(--cross-file "$DEPS_ROOT/cross/macos-$ARCH.ini")
 meson setup "$B" "$SRC_DIR/mesa" --prefix="$PREFIX" --buildtype=release \
   -Dgallium-drivers=zink -Dvulkan-drivers= -Dllvm=disabled -Dplatforms=macos \
   -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled \
   -Dmoltenvk-dir="$PREFIX" -Dvulkan-loader-rpath=@loader_path \
   -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dxmlconfig=disabled \
-  "$@"
+  ${CROSS[@]+"${CROSS[@]}"} "$@"
 ninja -C "$B"
 ninja -C "$B" install
 

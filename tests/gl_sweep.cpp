@@ -1620,6 +1620,8 @@ int main(int argc, char **argv) {
     if (r.pass && e != GL_NO_ERROR) {
       r.pass = false;
       r.detail += fmt(" -- but glGetError=0x%x", e);
+    } else if (!r.pass && e != GL_NO_ERROR) {
+      r.detail += fmt(" [glGetError=0x%x]", e);  // a failing test with a pending GL error: say which
     }
     std::printf("gl.sweep.%s=%s (%s)\n", mode.c_str(), r.pass ? "pass" : "fail", r.detail.c_str());
   } catch (const Skip &sk) {

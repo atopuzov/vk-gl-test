@@ -61,6 +61,8 @@ for v in "${VARIANTS[@]}"; do
     if [ $mode = override ]; then
       { echo; echo "### OpenGL 3.3 core feature sweep (same override; one process per test)"; echo; echo '```'
         for t in $("$D/gl_sweep" list); do run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" "$t" | grep -E '^(gl\.sweep|gl\.context|probe\.)' | grep -v '^gl.context' ; done
+        if [ "$drv" = kosmickrisp ]; then echo; echo "with MESA_KK_EXPERIMENTAL=custom_border (advertises VK_EXT_custom_border_color):"
+          MESA_KK_EXPERIMENTAL=custom_border run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" border_clamp | grep -E '^(gl\.sweep|probe\.)'; fi
         echo; echo "context: $(run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" fence_sync | grep '^gl.context' | head -1)"; echo '```'; } > "$D/part-sweep.md"
       cat "$D/part-sweep.md" >> "$RAW"
     fi

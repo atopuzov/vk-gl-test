@@ -74,24 +74,25 @@ This is a smoke test only; it does not cover the full GL 3.3/4.1 feature set.
 
 ## OpenGL 3.3 core feature sweep (observed)
 
-`tests/gl_sweep.cpp` runs 54 small tests under the same override (`MESA_GL_VERSION_OVERRIDE=4.1FC`), each in
+`tests/gl_sweep.cpp` runs 70 small tests under the same override (`MESA_GL_VERSION_OVERRIDE=4.1FC`), each in
 its own process and checked by reading pixels or query results. It uses the app's own `glctx` library, so a
 failure can also be a `glctx` bug (none was seen). Raw per-test lines: `observations-raw.md`.
 
 Tests that depend on an optional capability **skip** instead of failing when the driver does not offer it
-(missing extension, rejected texture format, unrenderable target, no timer-query counters). When a skipped
-format is one that GL 3.3 core requires, the skip message says so. **No test skipped on this machine** (an
-Apple M4 Pro supports everything tested). The skip paths were exercised separately in a scratch build that
-asked for a fake extension and a bogus format; all three skip messages came out as intended. Skips will matter
-on other hardware, for example the Intel Mac.
+(missing extension, rejected texture format, unrenderable target, no timer-query counters, no wide lines). When
+a skipped format is one that GL 3.3 core requires, the skip message says so. On this machine exactly one test
+skips, on both drivers: `line_width` (wide lines are unsupported: `GL_ALIASED_LINE_WIDTH_RANGE` max is 1).
+Every format and extension test ran because the Apple M4 Pro supports them. The format and extension skip
+paths were exercised separately in a scratch build that asked for a fake extension and a bogus format; the
+messages came out as intended. More skips are likely on other hardware, for example the Intel Mac.
 
 | Result | MoltenVK (arm64 and x86_64) | KosmicKrisp |
 |---|---|---|
-| Pass | 48 of 54 | 51 of 54 |
-| Fail | 6 | 3 |
-| Skip | 0 | 0 |
+| Pass | 62 of 70 | 66 of 70 |
+| Fail | 7 | 3 |
+| Skip | 1 | 1 |
 
-What the 54 cover:
+What the 70 cover:
 - **Textures:** manual mip chain, `glGenerateMipmap`, sRGB, 2D array, cube map, 3D, texture buffer, sampler
   objects, swizzle, R8UI, RG8, R16F, RGB10_A2, depth texture with shadow compare, wrap modes, S3TC (BC1),
   RGTC (BC4), seamless cube maps.
@@ -101,8 +102,11 @@ What the 54 cover:
   `gl_ClipDistance`, flat/provoking vertex, blending, dual-source blending, logic op, depth test, stencil, scissor,
   wireframe.
 - **Framebuffers:** MRT, blit with scaling, 4x MSAA resolve, RGBA32F target, sRGB framebuffer.
-- **Buffers, queries, sync:** mapped buffers, `glCopyBufferSubData`, pixel pack buffers, occlusion,
-  any-samples-passed and timer queries, fence sync.
+- **Buffers, queries, sync:** mapped buffers, `glCopyBufferSubData`, pixel pack buffers, UBO ranges
+  (`glBindBufferRange`), occlusion, any-samples-passed and timer queries, fence sync.
+- **More formats and targets:** BC7 (BPTC), ETC2, `noperspective` interpolation, `GL_TEXTURE_BASE_LEVEL`,
+  rendering into array layers, cube faces and mip levels, depth-only FBOs, BGRA read-back, RGBA16F and
+  R32UI render targets, `glClearBuffer*`, wide lines, and a check of the GL 3.3 minimum limits.
 
 ### Failures
 Four of these were validated by the same test passing on the other driver (or after a documented switch), so
@@ -115,6 +119,7 @@ they are driver gaps, not test errors.
 | `logic_op` | **fail** | pass | MoltenVK reports `logicOp = 0`. |
 | `flat_provoking` | **fail** | pass | GL's default provoking vertex is the *last* vertex; MoltenVK returns the *first* vertex's colour in both conventions (no `VK_EXT_provoking_vertex`). This changes flat-shaded output. |
 | `timer_query` | **fail** | pass | `GL_TIME_ELAPSED` reports 64 counter bits but the result is 0 ns on MoltenVK. |
+| `readpixels_depth` | **fail** | pass | `glReadPixels(GL_DEPTH_COMPONENT)` returns 0 on MoltenVK. Isolated: sampling the same depth texture in a shader gives the right value (`fbo_depth_sample` passes), and `glClearBuffer` depth is also right when sampled (`clear_buffer` passes), so only the depth **read-back** is broken. |
 | `border_clamp` | **fail** | **fail** | Neither driver offers `VK_EXT_custom_border_color` (Zink warns about it). Validated: on KosmicKrisp the same test **passes** with `MESA_KK_EXPERIMENTAL=custom_border` (the runner repeats this check). |
 | `cube_seamless_toggle` | **fail** | **fail** | See below. |
 
@@ -125,7 +130,13 @@ draws using the same texture* does not take effect (`cube_seamless_toggle` fails
 sticks or the result is wrong, depending on order). I did not find the cause, so I don't know whether it is in
 Zink or below it. Applications that enable seamless cube maps once at start-up are unaffected.
 
-MSAA, sRGB, float targets, tessellation, instancing, UBOs, texture arrays, compressed BC1/BC4 and most of the
+**Limits (`limits_3_3`, observed, both pass the GL 3.3 minimums):** the same on both drivers for most values
+(max texture 16384, 3D texture 2048, 2048 array layers, 4 MSAA samples, 8 colour attachments). They differ in
+`MAX_TEXTURE_IMAGE_UNITS` (MoltenVK 16, KosmicKrisp 32), `MAX_COMBINED_TEXTURE_IMAGE_UNITS` (64 vs 128),
+`MAX_UNIFORM_BLOCK_SIZE` (2147483647 vs 65536) and `MAX_VARYING_COMPONENTS` (60 vs 64). On the Intel Mac,
+`MAX_SAMPLES` and the texture limits are the numbers to compare.
+
+MSAA, sRGB, float targets, tessellation, instancing, UBOs, texture arrays, compressed BC1/BC4/BC7 and ETC2 and most of the
 rest work on both drivers on this GPU.
 
 **What this does not tell you:** every result comes from an Apple M4 Pro GPU. MoltenVK's feature set depends on

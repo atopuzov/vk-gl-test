@@ -216,9 +216,61 @@ add features. KosmicKrisp is closer to conformant than MoltenVK on this hardware
 it to get beyond OpenGL 4.1 or to avoid Apple's deprecated OpenGL. Only GL 3.3 features were tested, and the
 version override does not unlock 4.x features, so on these results Zink does not currently get beyond 4.1.
 
-**Not established:** performance (none measured; the per-frame read-back is likely a large cost, but that is a
-guess); behaviour on Intel or AMD GPUs and on Ventura (see below); the cause of the 2.1 native cap (inferred
+**Not established:** performance beyond the cube, draw-call and fill measurements in the Performance section
+(per-frame read-back turned out not to be the main cost there); behaviour on Intel or AMD GPUs and on Ventura (see below); the cause of the 2.1 native cap (inferred
 above) and of the seamless-toggle failure.
+
+## Performance (observed, one machine)
+`tests/gl_bench.cpp` runs the app's cube scene and a few synthetic loads on each stack; `tests/run_bench.sh`
+runs it 3 times per variant and writes `bench-raw.md`. 200 measured frames per scenario after 30 warm-up frames,
+vsync off, hidden window, Apple M4 Pro, macOS 27.0.1. Values are the median over the 3 runs of each run's median
+(ms); the per-run values are in `bench-raw.md`. Most rows agree within about 10% across runs; the sub-0.3 ms timings and the start-up rows vary more. Timings use the
+CPU clock around `glFinish`, not GPU timestamps, so very small "draw" times are dominated by the fixed cost of
+finishing and are not GPU times.
+
+| Measurement (ms unless noted) | MoltenVK arm64 | KosmicKrisp | Native arm64 | MoltenVK x86_64 (Rosetta) | Native x86_64 (Rosetta) |
+|---|---|---|---|---|---|
+| cube draw + `glFinish`, 960x600 | 0.22 | 0.18 | 0.17 | 0.23 | 0.16 |
+| cube draw + `glFinish`, 1920x1200 | 0.30 | 0.29 | 0.27 | 0.33 | 0.30 |
+| `glReadPixels`, 960x600 | 0.22 | 0.19 | 0.26 | 0.26 | 0.24 |
+| `glReadPixels`, 1920x1200 | 0.39 | 0.38 | 1.13 | 0.54 | 0.95 |
+| Zink-side work per frame, 1920x1200 (draw + read-back + texture upload, without `SDL_RenderPresent`) | 2.17 | 2.17 | n/a | 4.41 | n/a |
+| Native frame (draw into the window + swap + `glFinish`), 1920x1200 | n/a | n/a | 0.20 | n/a | 0.23 |
+| Native frame plus a `glReadPixels`, 1920x1200 | n/a | n/a | 1.13 | n/a | 1.62 |
+| 5000 small draws, each with two matrix uploads | 6.04 | 6.40 | 3.83 | 13.0 | 5.66 |
+| Same, draws per second | 827 k | 782 k | 1.31 M | 384 k | 884 k |
+| Fill: full-screen heavy fragment shader at 1920x1200 | 2.43 | 2.36 | 2.33 | 2.46 | 2.35 |
+| Cold compile + link of the cube shaders | 2.3 | 2.4 | 0.9 | 5.0 | 1.7 |
+| First draw with that program | 5.6 | 6.1 | 4.4 | 65.6 (range 12.5 to 85) | 9.0 |
+| GL context creation | 43 | 338 (range 334 to 1485) | 45 | 82 (range 81 to 921) | 60 |
+
+**What the numbers say:**
+- **Read-back is not the dominant cost.** I expected it to be. `glReadPixels` takes 0.2 to 0.4 ms on the Zink
+  stacks up to 1920x1200. The Zink-specific work per frame (draw, read-back, texture upload) is 0.8 to 2.2 ms on
+  arm64 at 640x400 to 1920x1200.
+- **The complete Zink frame is about 8.2 to 8.6 ms at every size, and nearly all of it is `SDL_RenderPresent`.**
+  A loop with no GL at all (the same SDL texture upload and present, `sdl_upload_present_baseline_no_gl`) takes
+  8.1 to 8.6 ms on this machine. So that time belongs to the SDL Metal renderer's present, not to Zink. It stayed
+  the same in a visible window (3 runs; one earlier visible run at 1920x1200 showed 2.1 ms and did not
+  reproduce in two more). `SDL_SetRenderVSync(0)` was accepted (`vsync_now=0`). **I did not find why the
+  present takes about 8 ms**, so I can't say how much of it an application could avoid, for example with a
+  different SDL renderer setup.
+- **Native swaps are not paced the same way**: with vsync off the native frame is about 0.2 ms, which is not
+  comparable to the Zink frame time because it does not wait on a present. Compare the "Zink-side work" row with
+  the "native frame plus read-back" row instead: at 1920x1200 that is 2.2 ms against 1.1 ms on arm64.
+- **Draw-call throughput:** the Zink stacks are about 1.6x slower than native on arm64 (6.0 and 6.4 ms against
+  3.8 ms for the same 5000 draws). Under Rosetta, MoltenVK is 2.3x slower than native (13.0 against 5.7 ms);
+  this includes Rosetta's own translation cost of the CPU-side code, so it says nothing about an Intel Mac.
+- **Fill rate is the same on all five** (2.3 to 2.5 ms, about 940 to 990 megapixels per second): with one
+  fragment-bound pass, the GPU work dominates and the stacks are within about 5%. I did not test other
+  workloads (texture-heavy, many render-target switches, large uploads).
+- **Start-up costs vary:** the first draw of a program costs 4 to 6 ms on arm64 (shader compilation is lazy; the
+  link step reports 1 to 2 ms). KosmicKrisp's context creation is 338 ms against 43 ms for MoltenVK, with one run
+  at 1.5 s; MoltenVK on x86_64 had first-draw outliers up to 85 ms and one context creation at 0.9 s. Those
+  outliers are one run in three each and I did not investigate them (cold caches are a guess).
+
+**Not measured:** GPU timestamps; texture upload bandwidth; multi-frame pipelining (the read-back forces a
+sync every frame); power or memory use; Intel/AMD GPUs; a visible full-screen window under load.
 
 ## Build note: minimum macOS version
 Everything is built with a minimum of **macOS 13.0 (Ventura)**, except the KosmicKrisp driver library
@@ -260,10 +312,11 @@ compare with `observations-raw.md`.
   Zink, two native) produce byte-identical 960x600 images, and byte-identical 1920x1200 images at 2x.
 
 ## Not tested
-- Performance (including the claim that KosmicKrisp avoids SPIRV-Cross overhead; it does use NIR-to-MSL
-  directly, per source, but nothing was timed).
+- Performance beyond the measurements in the Performance section (the claim that KosmicKrisp avoids SPIRV-Cross
+  overhead: it does use NIR-to-MSL directly, per source, but that was not isolated; the cube and fill
+  workloads do not show a difference between the two Zink stacks).
 - Real Intel hardware, other Apple GPUs, other macOS versions, other Mesa/MoltenVK versions.
 - `MESA_KK_EXPERIMENTAL`: only one ad-hoc run exists (with `all`: the Zink `custom_border_color` warning
   disappeared and native GL stayed 2.1). It is not part of `tests/`, so it has not been repeated or checked
   against the behaviour tests.
-- Anything beyond the sweep and smoke tests above (no conformance suite, no performance or soak testing).
+- Anything beyond the sweep, smoke tests and benchmark above (no conformance suite, no soak testing).

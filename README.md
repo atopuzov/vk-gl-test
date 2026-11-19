@@ -70,14 +70,17 @@ function loading live in `app/glctx/` (EGL + [GLAD](third_party/README.md)), not
   feedback, geometry shaders and a few other features (MoltenVK: 64 of 75 sweep tests pass, KosmicKrisp: 69,
   Apple native: 72 of the 72 it runs). Details and verdict: "Suitability for OpenGL 3.3 applications" in
   `docs/OBSERVATIONS.md`.
-- Every frame is read back from the GPU; this is a demo, not a high-performance path.
+- Every frame is read back from the GPU and presented through an SDL texture. Measured on an M4 Pro: the
+  read-back is cheap (0.2 to 0.4 ms up to 1920x1200); a full Zink frame takes about 8.3 ms, nearly all of it
+  SDL's present (see `docs/OBSERVATIONS.md`, Performance).
 - KosmicKrisp is arm64/macOS 26+ only; there is no x86_64 KosmicKrisp.
 - x86_64 builds were tested under Rosetta on an Apple Silicon Mac only, not on an Intel Mac.
 
 ## Test results
 
 What was measured about GL support on these drivers (transform feedback, geometry/tessellation shaders,
-version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`.
+version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`. Timings (frame stages, draw calls, fill rate, compile time):
+`tests/gl_bench.cpp`, run by `tests/run_bench.sh`, results in `docs/OBSERVATIONS.md` (Performance).
 
 `tests/` holds the probe programs: `vk_probe.c` (Vulkan extensions and features per driver), `gl_probe.c`
 (GL context ladder and info for the Zink stacks) and `gl_sweep.cpp` (75 pixel-checked GL 3.3 core feature tests

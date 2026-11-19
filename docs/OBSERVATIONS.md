@@ -72,6 +72,43 @@ This is a smoke test only; it does not cover the full GL 3.3/4.1 feature set.
 - The `kosmickrisp` ICD advertises Vulkan 1.4.363, MoltenVK 1.1.357 (the portability subset extension
   `VK_KHR_portability_subset` is present on MoltenVK only).
 
+## OpenGL 3.3 core feature sweep (observed)
+
+`tests/gl_sweep.cpp` runs 19 small tests under the same override (`MESA_GL_VERSION_OVERRIDE=4.1FC`), each in
+its own process and checked by reading pixels or query results. It uses the app's own `glctx` library, so a
+failure can also be a `glctx` bug (none was seen). Raw per-test lines: `observations-raw.md`.
+
+| Group | Tests | MoltenVK arm64 / x86_64 | KosmicKrisp |
+|---|---|---|---|
+| Textures | manual mip chain, `glGenerateMipmap`, sRGB texture, 2D texture array | pass | pass |
+| Buffers and shaders | std140 uniform block, instanced draw, mapped buffer read/write | pass | pass |
+| Framebuffers | 2 render targets, `glBlitFramebuffer` with 2x scaling, 4x MSAA renderbuffer + resolve, RGBA32F target | pass | pass |
+| Pipeline state | blending, depth test ordering, stencil, scissor | pass | pass |
+| Queries and sync | `GL_SAMPLES_PASSED` occlusion query, fence sync | pass | pass |
+| **Depth clamp** (`GL_DEPTH_CLAMP`) | geometry beyond the near plane must be drawn when clamping | **fail** (nothing drawn) | pass |
+| **Wireframe** (`glPolygonMode(GL_LINE)`) | triangle interior must stay empty | pass | **fail** (filled) |
+
+17 of 19 tests pass on every variant. The two failures are real driver gaps, not test errors, because each
+passes on the other driver:
+- **MoltenVK has no working depth clamp.** It lacks `VK_EXT_depth_clip_enable`, which Zink also warns about
+  ("incorrect rendering will happen"). The control (clamp off draws nothing) passed, so only clamping is
+  broken. Anything relying on `GL_DEPTH_CLAMP` (shadow-map or stencil-shadow techniques, for example) is affected.
+- **KosmicKrisp has no wireframe mode.** It reports `fillModeNonSolid = 0`, so `GL_LINE` polygon mode renders
+  filled polygons (MoltenVK reports 1 and draws lines).
+
+MSAA, sRGB and float targets work on this GPU. **What this does not tell you:** every result comes from an
+Apple M4 Pro GPU. MoltenVK's feature set depends on the GPU (its own source ties some features to
+`isAppleGPU`), so an Intel Mac with an Intel or AMD GPU may behave differently; the MSAA sample counts,
+texture formats and the depth-clamp result are the first things to re-check there. Re-run
+`tests/run_probes.sh` on that machine and compare.
+
+## Build note: minimum macOS version (observed)
+All binaries in `deps/prebuilt` and the app are built with a minimum of **macOS 14.0** (`vtool -show-build`
+reports `minos 14.0` on the app, SDL, MoltenVK, Mesa and the loader). They will not launch on older macOS
+such as Ventura (13). MoltenVK 1.4.2's own release notes give macOS 12 as its minimum, so the 14.0 comes from
+our build scripts (`MACOSX_DEPLOYMENT_TARGET` in `deps/scripts/common.sh`, `CMAKE_OSX_DEPLOYMENT_TARGET` in
+`CMakePresets.json`), not from the libraries.
+
 ## Corrections to earlier statements in this project
 - An early ad-hoc check suggested the GLSL string stayed `4.60` under the override. That was my shell mistake:
   zsh did not split the two environment variables, so `MESA_GLSL_VERSION_OVERRIDE` was never set. The
@@ -86,4 +123,4 @@ This is a smoke test only; it does not cover the full GL 3.3/4.1 feature set.
 - `MESA_KK_EXPERIMENTAL`: only one ad-hoc run exists (with `all`: the Zink `custom_border_color` warning
   disappeared and native GL stayed 2.1). It is not part of `tests/`, so it has not been repeated or checked
   against the behaviour tests.
-- Anything beyond the smoke tests above (no conformance suite).
+- Anything beyond the sweep and smoke tests above (no conformance suite, no performance or soak testing).

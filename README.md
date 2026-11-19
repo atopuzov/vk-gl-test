@@ -62,9 +62,9 @@ from `eglGetProcAddress`.
 What was measured about GL support on these drivers (transform feedback, geometry/tessellation shaders,
 version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`.
 
-`tests/` holds the probe programs: `vk_probe.c` (Vulkan extensions and features per driver) and `gl_probe.c`
-(GL context ladder plus transform feedback, geometry, tessellation and GLSL 3.30/4.10 behaviour tests,
-each in its own process). `run_probes.sh` builds them against `deps/prebuilt/<arch>`, runs every variant
+`tests/` holds the probe programs: `vk_probe.c` (Vulkan extensions and features per driver), `gl_probe.c`
+(GL context ladder plus transform feedback, geometry, tessellation and GLSL 3.30/4.10 behaviour tests) and
+`gl_sweep.cpp` (19 pixel-checked GL 3.3 core feature tests built on `glctx`), each test in its own process. `run_probes.sh` builds them against `deps/prebuilt/<arch>`, runs every variant
 native and with the version override, and regenerates `docs/observations-raw.md`.
 
 ## Isolation

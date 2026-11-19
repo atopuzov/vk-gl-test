@@ -179,6 +179,8 @@ int main(int argc, char **argv) {
   const char *screenshot = nullptr;
   bool hidden = false;
   bool noCull = false, frontCw = false, cullFront = false;
+  // With --frames (deterministic test mode) the window is not high-DPI, so screenshots have the same size
+  // (960x600) on every display and can be compared byte for byte.
   for (int i = 1; i < argc; i++) {
     if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) maxFrames = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
@@ -202,7 +204,7 @@ int main(int argc, char **argv) {
   glctx::Config gl_config;  // OpenGL 3.3 core (macOS returns its newest core profile, 4.1)
   std::string gl_error;
   if (!gl.create(gl_config, "vk-gl-test (" APP_VARIANT ")", 960, 600,
-                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (hidden ? SDL_WINDOW_HIDDEN : 0), gl_error)) {
+                 SDL_WINDOW_RESIZABLE | (maxFrames >= 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (hidden ? SDL_WINDOW_HIDDEN : 0), gl_error)) {
     std::fprintf(stderr, "OpenGL context creation failed: %s\n", gl_error.c_str());
     return 1;
   }
@@ -241,7 +243,7 @@ int main(int argc, char **argv) {
   }
 
   SDL_Window *window = SDL_CreateWindow("vk-gl-test (" APP_VARIANT ")", 960, 600,
-                                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                        SDL_WINDOW_RESIZABLE | (maxFrames >= 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) |
                                             (hidden ? SDL_WINDOW_HIDDEN : 0));
   SDL_Renderer *renderer2d = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
   if (!renderer2d) {

@@ -1,7 +1,7 @@
 # Architecture: how a frame gets from OpenGL to the screen
 
-The app calls ordinary desktop OpenGL 3.3 core. There is no Apple OpenGL and no `libGL` involved: Mesa's
-**Zink** turns GL into Vulkan, a Metal-backed Vulkan driver (**MoltenVK** or **KosmicKrisp**) turns Vulkan
+The app calls ordinary desktop OpenGL 3.3 core. In the Zink variants (sections 1 to 5) there is no Apple OpenGL
+and no `libGL` involved: Mesa's **Zink** turns GL into Vulkan, a Metal-backed Vulkan driver (**MoltenVK** or **KosmicKrisp**) turns Vulkan
 into Metal, and **SDL3** only provides the window and shows the finished image.
 
 Facts below are from `app/main.cpp`, `app/glctx/`, the build scripts, and runtime checks on the test machine (Apple M4
@@ -86,7 +86,7 @@ sequenceDiagram
 
 The vertical flip exists because `glReadPixels` returns rows bottom-up while SDL expects top-down.
 
-## 3. How OpenGL is resolved (not through SDL)
+## 3. How OpenGL is resolved in the Zink variants (not through SDL)
 
 The app makes **no `SDL_GL_*` calls** (checked: zero occurrences in `app/main.cpp`). Every GL function pointer
 comes from `eglGetProcAddress`, and the context is created with EGL, not SDL.
@@ -224,9 +224,33 @@ generated code for the whole OpenGL 4.1 core API.
 - To change the API level or add extensions, edit `deps/scripts/gen_glad.sh`, re-run it, and commit the
   output. Output is reproducible (byte-identical on re-generation, from the specs bundled with the pinned
   glad2 release).
-- `tests/gl_probe.c` deliberately keeps its own tiny hand-written loader so the probes stay dependency-free.
+- `tests/gl_probe.c` deliberately keeps its own tiny hand-written loader so it stays dependency-free. The
+  feature sweep, by contrast, uses `glctx` and GLAD (and so also covers the native backend).
 
-## 6. Bundle layout (what `build/<variant>/` contains)
+## 6. The native OpenGL variant (Apple's GL through SDL)
+
+For comparison there is a variant with no Mesa and no Vulkan at all. It is the conventional SDL/OpenGL setup,
+implemented in `app/glctx/sdl_gl_context.{h,cpp}` (`glctx::SdlContext`):
+
+```mermaid
+flowchart LR
+    app["app main loop"] --> sdlc["glctx SdlContext<br/>SDL_GL_SetAttribute, SDL_CreateWindow"]
+    sdlc --> sdl["libSDL3"]
+    sdl --> cgl["Apple OpenGL<br/>NSOpenGL / CGL"]
+    cgl --> metal["Metal"]
+    metal --> gpu["Apple GPU"]
+    sdlc -->|"gladLoadGL with SDL_GL_GetProcAddress"| gl["gl* functions"]
+    app -->|"renders into the window framebuffer"| gl
+    app -->|"SDL_GL_SwapWindow"| sdl
+```
+
+It differs from the Zink variants in a few ways: the window is created with `SDL_WINDOW_OPENGL` and a 24-bit
+depth buffer (`SDL_GL_DEPTH_SIZE`); the app draws into framebuffer 0 instead of an FBO; there is no readback
+and no SDL 2D renderer; vsync is `SDL_GL_SetSwapInterval(1)`. Requesting core 3.3 makes macOS return its
+newest core profile, 4.1 (`GL_VERSION "4.1 Metal - 91.7"`). The runtime bundle holds only `libSDL3`.
+`tests/gl_sweep.cpp --native` uses the same class with a hidden window to run the feature sweep on it.
+
+## 7. Bundle layout (what `build/<variant>/` contains)
 
 ```text
 vk-gl-test-<variant>            executable, rpath @executable_path/lib
@@ -236,6 +260,7 @@ lib/
   libgallium-26.3.1.dylib
   libvulkan.1.4.363.dylib       (+ symlinks)
   libMoltenVK.1.4.2.dylib       moltenvk variants only
+  (native variants: only libSDL3 is bundled; there is no etc/)
   libvulkan_kosmickrisp.dylib   kosmickrisp variant only
 etc/vulkan/icd.d/
   MoltenVK_icd.json | kosmickrisp_mesa_icd.aarch64.json

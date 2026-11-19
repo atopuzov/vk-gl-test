@@ -1,12 +1,14 @@
 # vk-gl-test
 
-An SDL3 app that renders a rotating, lit cube with **modern OpenGL (3.3 core)** on macOS, where OpenGL
-is provided by **Mesa Zink** (GL-on-Vulkan) running on a Metal-backed Vulkan driver:
+An SDL3 app that renders a rotating, lit cube with **modern OpenGL (3.3 core)** on macOS. Where OpenGL comes
+from depends on the variant. Three are Mesa **Zink** (GL-on-Vulkan) on a Metal-backed Vulkan driver, and one
+is Apple's own OpenGL for comparison:
 
-| Variant | Vulkan driver | Architectures |
+| Variant | OpenGL provided by | Architectures |
 |---|---|---|
-| `moltenvk-arm64` / `moltenvk-x86_64` | MoltenVK | arm64, x86_64 (cross-compiled; runs on Intel or under Rosetta) |
-| `kosmickrisp-arm64` | KosmicKrisp ("Cosmic Crisp", in Mesa) | arm64 only: needs Apple Silicon and macOS 26+ (Metal 4) |
+| `moltenvk-arm64` / `moltenvk-x86_64` | Zink on MoltenVK | arm64, x86_64 (cross-compiled; runs on Intel or under Rosetta) |
+| `kosmickrisp-arm64` | Zink on KosmicKrisp ("Cosmic Crisp", in Mesa) | arm64 only: needs Apple Silicon and macOS 26+ (Metal 4) |
+| `native-arm64` / `native-x86_64` | Apple's native OpenGL (4.1 core) through SDL's GL API | arm64, x86_64. No Mesa, no Vulkan: the bundle is just SDL |
 
 All dependencies are built from pinned sources (`deps/versions.env`), are isolated from Homebrew and
 MacPorts, and are committed prebuilt under `deps/prebuilt/<arch>/` using **Git LFS**, so you don't have to
@@ -14,8 +16,8 @@ rebuild them.
 
 ## Requirements
 
-- **Running:** macOS 13 (Ventura) or later for the MoltenVK variants; macOS 26+ and Apple Silicon for the
-  KosmicKrisp variant. Ventura is only verified by the binaries' recorded minimum version, not by a run on
+- **Running:** macOS 13 (Ventura) or later for the MoltenVK and native variants; macOS 26+ and Apple
+  Silicon for the KosmicKrisp variant. Ventura is only verified by the binaries' recorded minimum version, not by a run on
   Ventura (see `docs/OBSERVATIONS.md`).
 - **Building the app:** CMake, Ninja and Xcode (everything else is in `deps/prebuilt`).
 
@@ -23,28 +25,32 @@ rebuild them.
 
 ```sh
 git lfs install && git clone <repo> && cd vk-gl-test    # LFS fetches deps/prebuilt
-cmake --preset moltenvk-arm64                           # or moltenvk-x86_64, kosmickrisp-arm64
+cmake --preset moltenvk-arm64          # or moltenvk-x86_64, kosmickrisp-arm64, native-arm64, native-x86_64
 cmake --build --preset moltenvk-arm64
-build/moltenvk-arm64/vk-gl-test-moltenvk                # Esc quits
+build/moltenvk-arm64/vk-gl-test-moltenvk                # Esc quits (native: build/native-arm64/vk-gl-test-native)
 ```
 
-Options: `--frames N` (exit after N frames, with a deterministic animation), `--screenshot out.bmp`
-(with `--frames`), `--hidden`, `--no-cull`. Build target `verify-isolated` checks the assembled runtime.
+Options: `--frames N` (exit after N frames, with a deterministic animation and a non-high-DPI 960x600 window,
+so screenshots are the same on any display), `--screenshot out.bmp` (with `--frames`), `--hidden`, `--no-cull`. Build target `verify-isolated` checks the assembled runtime.
 Only CMake, Ninja and Xcode are needed to build the app.
 
-The build assembles a self-contained runtime next to the executable (`lib/` and `etc/vulkan/icd.d/`).
-The app selects Zink (`MESA_LOADER_DRIVER_OVERRIDE`) and the Vulkan driver (`VK_DRIVER_FILES`) itself,
-relative to the executable, unless you set those variables.
+The build assembles a self-contained runtime next to the executable (`lib/` and, for Zink, `etc/vulkan/icd.d/`).
+The Zink variants select Zink (`MESA_LOADER_DRIVER_OVERRIDE`) and the Vulkan driver (`VK_DRIVER_FILES`) themselves,
+relative to the executable, unless you set those variables. The native variant needs none of that.
 
 ## How it works (and why it looks like this)
 
 Full pipeline, library roles and diagrams: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). GL context creation and
 function loading live in `app/glctx/` (EGL + [GLAD](third_party/README.md)), not in SDL. In short:
 
-Mesa has no Cocoa window-system path for GL, and SDL's Cocoa backend creates contexts through Apple's own
-OpenGL. So the app creates a **surfaceless Mesa EGL** context (desktop GL 3.3 core), renders into an FBO,
-reads the pixels back, and presents them through an SDL texture. There is no `libGL`; GL entry points come
-from `eglGetProcAddress`.
+- **Zink variants:** Mesa has no Cocoa window-system path for GL, and SDL's Cocoa backend creates contexts
+  through Apple's own OpenGL. So the app creates a **surfaceless Mesa EGL** context (desktop GL 3.3 core),
+  renders into an FBO, reads the pixels back, and presents them through an SDL texture. There is no `libGL`;
+  GL entry points come from `eglGetProcAddress`.
+- **Native variant:** the conventional SDL path. SDL creates the window and an Apple OpenGL context
+  (`SDL_GL_*` attributes), GL functions are loaded through GLAD with `SDL_GL_GetProcAddress`, and the app
+  renders straight into the window and swaps. At the same frame, its output is pixel-identical to the Zink
+  variants' output.
 
 ## Known limitations
 
@@ -70,9 +76,12 @@ What was measured about GL support on these drivers (transform feedback, geometr
 version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`.
 
 `tests/` holds the probe programs: `vk_probe.c` (Vulkan extensions and features per driver), `gl_probe.c`
-(GL context ladder plus transform feedback, geometry, tessellation and GLSL 3.30/4.10 behaviour tests) and
-`gl_sweep.cpp` (70 pixel-checked GL 3.3 core feature tests built on `glctx`; tests skip when a format or extension is unavailable), each test in its own process. `run_probes.sh` builds them against `deps/prebuilt/<arch>`, runs every variant
-native and with the version override, and regenerates `docs/observations-raw.md`.
+(GL context ladder and info for the Zink stacks) and `gl_sweep.cpp` (75 pixel-checked GL 3.3 core feature tests
+built on `glctx`, run on the Zink stacks and, with `--native`, on Apple's own OpenGL; tests skip when a format or
+extension is unavailable), each test in its own process. `run_probes.sh` builds them against
+`deps/prebuilt/<arch>`, runs every variant (the Zink ones natively and with the version override), and
+regenerates `docs/observations-raw.md`. Result on this machine: Apple's native OpenGL passes everything it
+runs; the Zink stacks have gaps (transform feedback, geometry shaders and others; see `docs/OBSERVATIONS.md`).
 
 ## Isolation
 

@@ -14,9 +14,8 @@ COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$H"
   -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local;/opt/local")
 B="$DEPS_ROOT/work/build"
 
-# SPIRV-Headers
-cmake -S "$SRC_DIR/SPIRV-Headers" -B "$B/host-spirv-headers" "${COMMON[@]}"
-cmake --install "$B/host-spirv-headers"
+# SPIRV-Headers are used from source by SPIRV-Tools; they are deliberately not installed into the
+# shared prefix, where they would shadow the older revision the translator needs.
 
 # SPIRV-Tools (static)
 cmake -S "$SRC_DIR/SPIRV-Tools" -B "$B/host-spirv-tools" "${COMMON[@]}" \
@@ -36,9 +35,17 @@ cmake -S "$SRC_DIR/llvm-project/llvm" -B "$B/host-llvm" "${COMMON[@]}" \
 cmake --build "$B/host-llvm"
 cmake --install "$B/host-llvm"
 
-# SPIRV-LLVM-Translator (against the LLVM above)
+# SPIRV-LLVM-Translator (against the LLVM above). It needs the SPIRV-Headers revision it pins itself,
+# which differs from the one used for SPIRV-Tools, so use a separate checkout of that commit.
+TH_COMMIT="$(tr -d '[:space:]' < "$SRC_DIR/SPIRV-LLVM-Translator/spirv-headers-tag.conf")"
+TH="$SRC_DIR/SPIRV-Headers-translator"
+if [ ! -d "$TH/.git" ]; then
+  git init -q "$TH"; git -C "$TH" remote add origin "$SPIRV_HEADERS_URL"
+  git -C "$TH" fetch -q --depth 1 origin "$TH_COMMIT"; git -C "$TH" checkout -q FETCH_HEAD
+fi
+[ "$(git -C "$TH" rev-parse HEAD)" = "$TH_COMMIT" ] || { echo "SPIRV-Headers (translator) at wrong commit" >&2; exit 1; }
 cmake -S "$SRC_DIR/SPIRV-LLVM-Translator" -B "$B/host-spirv-llvm" "${COMMON[@]}" \
-  -DLLVM_DIR="$H/lib/cmake/llvm" -DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR="$SRC_DIR/SPIRV-Headers" \
+  -DLLVM_DIR="$H/lib/cmake/llvm" -DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR="$TH" \
   -DLLVM_SPIRV_INCLUDE_TESTS=OFF -DBUILD_SHARED_LIBS=OFF
 cmake --build "$B/host-spirv-llvm"
 cmake --install "$B/host-spirv-llvm"

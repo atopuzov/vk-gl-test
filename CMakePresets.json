@@ -26,6 +26,18 @@
       "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "x86_64", "APP_VULKAN_DRIVER": "moltenvk" }
     },
     {
+      "name": "native-arm64",
+      "inherits": "base",
+      "displayName": "Native Apple OpenGL (via SDL), arm64",
+      "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "arm64", "APP_VULKAN_DRIVER": "native" }
+    },
+    {
+      "name": "native-x86_64",
+      "inherits": "base",
+      "displayName": "Native Apple OpenGL (via SDL), x86_64 (runs on Intel or under Rosetta)",
+      "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "x86_64", "APP_VULKAN_DRIVER": "native" }
+    },
+    {
       "name": "kosmickrisp-arm64",
       "inherits": "base",
       "displayName": "Zink over KosmicKrisp (Cosmic Crisp), arm64, macOS 26+",
@@ -35,6 +47,8 @@
   "buildPresets": [
     { "name": "moltenvk-arm64", "configurePreset": "moltenvk-arm64" },
     { "name": "moltenvk-x86_64", "configurePreset": "moltenvk-x86_64" },
-    { "name": "kosmickrisp-arm64", "configurePreset": "kosmickrisp-arm64" }
+    { "name": "kosmickrisp-arm64", "configurePreset": "kosmickrisp-arm64" },
+    { "name": "native-arm64", "configurePreset": "native-arm64" },
+    { "name": "native-x86_64", "configurePreset": "native-x86_64" }
   ]
 }

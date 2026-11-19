@@ -1,11 +1,17 @@
-// Rotating lit cube rendered with modern OpenGL (3.3 core) through Mesa Zink on a Metal-backed
-// Vulkan driver. Mesa has no Cocoa window-system path, so GL renders into an FBO on a surfaceless
-// EGL context (see glctx/) and the pixels are presented through an SDL texture.
+// Rotating lit cube rendered with modern OpenGL (3.3 core). Two backends, chosen at build time:
+//  - Zink (default): Mesa Zink on a Metal-backed Vulkan driver. Mesa has no Cocoa window-system path, so GL
+//    renders into an FBO on a surfaceless EGL context (see glctx/) and the pixels are presented through an
+//    SDL texture.
+//  - Native (APP_NATIVE_GL): Apple's own OpenGL through SDL's GL API; renders straight into the window.
 #include <SDL3/SDL.h>
 #include <glad/gl.h>
 
+#ifdef APP_NATIVE_GL
+#include "glctx/sdl_gl_context.h"
+#else
 #include "glctx/gl_context.h"
 #include "glctx/runtime_env.h"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -14,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#ifndef APP_VK_ICD_JSON
+#if !defined(APP_NATIVE_GL) && !defined(APP_VK_ICD_JSON)
 #error "APP_VK_ICD_JSON must be defined by the build (e.g. MoltenVK_icd.json)"
 #endif
 #ifndef APP_VARIANT
@@ -137,6 +143,7 @@ static GLuint make_program() {
   return p;
 }
 
+#ifndef APP_NATIVE_GL
 // ---- render target ----
 struct Target {
   GLuint fbo = 0, color = 0, depth = 0;
@@ -165,6 +172,7 @@ static void make_target(Target &t, int w, int h) {
     std::exit(1);
   }
 }
+#endif
 
 int main(int argc, char **argv) {
   int maxFrames = -1;
@@ -189,6 +197,21 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+#ifdef APP_NATIVE_GL
+  glctx::SdlContext gl;
+  glctx::Config gl_config;  // OpenGL 3.3 core (macOS returns its newest core profile, 4.1)
+  std::string gl_error;
+  if (!gl.create(gl_config, "vk-gl-test (" APP_VARIANT ")", 960, 600,
+                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (hidden ? SDL_WINDOW_HIDDEN : 0), gl_error)) {
+    std::fprintf(stderr, "OpenGL context creation failed: %s\n", gl_error.c_str());
+    return 1;
+  }
+  SDL_Window *window = gl.window();
+  gl.set_vsync(true);
+  const glctx::Info &info = gl.info();
+  std::printf("variant     : %s\nGL_VENDOR   : %s\nGL_RENDERER : %s\nGL_VERSION  : %s\nGLSL        : %s\n",
+              APP_VARIANT, info.vendor.c_str(), info.renderer.c_str(), info.version.c_str(), info.glsl.c_str());
+#else
   glctx::EnvConfig env;
   if (const char *base = SDL_GetBasePath()) env.base_dir = base;
   env.icd_manifest = APP_VK_ICD_JSON;
@@ -225,6 +248,7 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "SDL window/renderer failed: %s\n", SDL_GetError());
     return 1;
   }
+#endif
 
   // cube: 24 vertices (position, normal, color)
   struct V {
@@ -282,8 +306,10 @@ int main(int argc, char **argv) {
   const GLint uModel = glGetUniformLocation(prog, "uModel");
   const GLint uLight = glGetUniformLocation(prog, "uLightDir");
 
+#ifndef APP_NATIVE_GL
   Target target;
   SDL_Texture *tex = nullptr;
+#endif
   std::vector<unsigned char> pixels;
   bool running = true;
   int frame = 0;
@@ -299,16 +325,22 @@ int main(int argc, char **argv) {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (w < 1 || h < 1) { SDL_Delay(16); continue; }
+#ifndef APP_NATIVE_GL
     if (w != target.w || h != target.h) {
       make_target(target, w, h);
       if (tex) SDL_DestroyTexture(tex);
       tex = SDL_CreateTexture(renderer2d, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, h);
       pixels.assign(static_cast<size_t>(w) * h * 4, 0);
     }
+#endif
 
     const float t = maxFrames >= 0 ? static_cast<float>(frame) / 60.0f
                                    : static_cast<float>(SDL_GetTicks() - t0) / 1000.0f;
+#ifdef APP_NATIVE_GL
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);  // the window's own framebuffer
+#else
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+#endif
     glViewport(0, 0, w, h);
     glEnable(GL_DEPTH_TEST);
     if (!noCull) glEnable(GL_CULL_FACE);
@@ -328,6 +360,14 @@ int main(int argc, char **argv) {
     glBindVertexArray(vao);
     glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(idx.size()), GL_UNSIGNED_SHORT, nullptr);
 
+#ifdef APP_NATIVE_GL
+    // Only read the back buffer when a screenshot of the last frame is wanted.
+    if (screenshot && maxFrames >= 0 && frame + 1 >= maxFrames) {
+      pixels.assign(static_cast<size_t>(w) * h * 4, 0);
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    }
+    gl.swap();
+#else
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 
     SDL_UpdateTexture(tex, nullptr, pixels.data(), w * 4);
@@ -335,6 +375,7 @@ int main(int argc, char **argv) {
     SDL_RenderClear(renderer2d);
     SDL_RenderTextureRotated(renderer2d, tex, nullptr, nullptr, 0.0, nullptr, SDL_FLIP_VERTICAL);
     SDL_RenderPresent(renderer2d);
+#endif
 
     frame++;
     if (maxFrames >= 0 && frame >= maxFrames) {
@@ -358,9 +399,13 @@ int main(int argc, char **argv) {
   }
 
   std::printf("rendered %d frame(s)\n", frame);
+#ifdef APP_NATIVE_GL
+  gl.destroy();  // also destroys the window
+#else
   gl.destroy();
   SDL_DestroyRenderer(renderer2d);
   SDL_DestroyWindow(window);
+#endif
   SDL_Quit();
   return 0;
 }

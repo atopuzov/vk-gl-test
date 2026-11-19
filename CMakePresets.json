@@ -1,0 +1,40 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
+        "CMAKE_IGNORE_PREFIX_PATH": "/opt/homebrew;/usr/local;/opt/local"
+      }
+    },
+    {
+      "name": "moltenvk-arm64",
+      "inherits": "base",
+      "displayName": "Zink over MoltenVK, arm64",
+      "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "arm64", "APP_VULKAN_DRIVER": "moltenvk" }
+    },
+    {
+      "name": "moltenvk-x86_64",
+      "inherits": "base",
+      "displayName": "Zink over MoltenVK, x86_64 (cross-compiled; runs on Intel or under Rosetta)",
+      "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "x86_64", "APP_VULKAN_DRIVER": "moltenvk" }
+    },
+    {
+      "name": "kosmickrisp-arm64",
+      "inherits": "base",
+      "displayName": "Zink over KosmicKrisp (Cosmic Crisp), arm64, macOS 26+",
+      "cacheVariables": { "CMAKE_OSX_ARCHITECTURES": "arm64", "APP_VULKAN_DRIVER": "kosmickrisp" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "moltenvk-arm64", "configurePreset": "moltenvk-arm64" },
+    { "name": "moltenvk-x86_64", "configurePreset": "moltenvk-x86_64" },
+    { "name": "kosmickrisp-arm64", "configurePreset": "kosmickrisp-arm64" }
+  ]
+}

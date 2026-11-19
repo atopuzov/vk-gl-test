@@ -37,6 +37,11 @@ for v in "${VARIANTS[@]}"; do
   pre=(); [ "$arch" != "$(uname -m)" ] && pre=(arch -"$arch")
   cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$P/include" "$ROOT/tests/vk_probe.c" -L"$P/lib" -lvulkan -Wl,-rpath,"$P/lib" -o "$D/vk_probe" || exit 1
   cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$P/include" "$ROOT/tests/gl_probe.c" -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_probe" || exit 1
+  # the feature sweep is C++ and uses the production glctx library + GLAD
+  cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$ROOT/third_party/glad/include" -c "$ROOT/third_party/glad/src/gl.c" -o "$D/glad.o" || exit 1
+  c++ -std=c++17 -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$ROOT/app" -I"$ROOT/third_party/glad/include" -I"$P/include" \
+    "$ROOT/tests/gl_sweep.cpp" "$ROOT/app/glctx/gl_context.cpp" "$ROOT/app/glctx/runtime_env.cpp" "$D/glad.o" \
+    -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_sweep" || exit 1
 
   export VK_DRIVER_FILES="$icd" MESA_LOADER_DRIVER_OVERRIDE=zink MVK_CONFIG_LOG_LEVEL=1
   unset MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE
@@ -53,6 +58,12 @@ for v in "${VARIANTS[@]}"; do
       for t in "${GL_TESTS[@]}"; do echo; echo "Test \`$t\`:"; echo '```'
         run ${pre[@]+"${pre[@]}"} "$D/gl_probe" "$t" | grep -v -E '^(gl\.ctx)'; echo '```'; done; } > "$D/part-gl-$mode.md"
     cat "$D/part-gl-$mode.md" >> "$RAW"
+    if [ $mode = override ]; then
+      { echo; echo "### OpenGL 3.3 core feature sweep (same override; one process per test)"; echo; echo '```'
+        for t in $("$D/gl_sweep" list); do run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" "$t" | grep -E '^(gl\.sweep|gl\.context|probe\.)' | grep -v '^gl.context' ; done
+        echo; echo "context: $(run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" fence_sync | grep '^gl.context' | head -1)"; echo '```'; } > "$D/part-sweep.md"
+      cat "$D/part-sweep.md" >> "$RAW"
+    fi
   done
   echo >> "$RAW"
 done

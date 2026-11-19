@@ -10,3 +10,11 @@ isolated from Homebrew/MacPorts, and committed prebuilt under `deps/prebuilt/`
 via Git LFS. Run `git lfs pull` after cloning.
 
 Status: scaffolding. See git log for progress.
+
+## Isolation
+
+- `deps/scripts/env.sh` — source it to get a sanitized build env (no Homebrew/MacPorts on
+  `PATH`, no `PKG_CONFIG_PATH`/`CPATH`/`DYLD_*`). Host *tools* (cmake, ninja, meson, git, python3)
+  are symlinked into `deps/work/tools-bin`; libraries must come only from our own builds.
+- `deps/scripts/verify_isolated.sh <path>...` — fails if any Mach-O references
+  `/opt/homebrew`, `/usr/local`, `/opt/local` or `/Users/...` (install names or rpaths).

@@ -1,0 +1,4 @@
+/build/
+/deps/work/
+/deps/venv/
+.DS_Store

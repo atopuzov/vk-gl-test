@@ -32,7 +32,11 @@ Measured on one machine (Apple M4 Pro, macOS 27.0.1); details and the raw output
   - Transform feedback does not work (captures zeros, `GL_INVALID_ENUM`).
   - Geometry shaders do not work: a compile error on MoltenVK; on KosmicKrisp they compile and silently
     draw nothing.
-  - GLSL 3.30/4.10 draws and a tessellation pipeline did work in the smoke tests.
+  - GLSL 3.30/4.10 draws, tessellation, and most of a 54-test GL 3.3 sweep work. Gaps found there:
+    MoltenVK has no working `GL_DEPTH_CLAMP`, no logic ops, returns the wrong provoking vertex for flat
+    varyings (GL's default is the last vertex) and reports 0 ns for timer queries; KosmicKrisp has no
+    wireframe polygon mode; **neither** supports custom `GL_CLAMP_TO_BORDER` colours by default (KosmicKrisp
+    does with `MESA_KK_EXPERIMENTAL=custom_border`) or toggling `GL_TEXTURE_CUBE_MAP_SEAMLESS` between draws.
 - Zink warns that MoltenVK lacks `logicOp`, `VK_EXT_custom_border_color` and (at draw time)
   `VK_EXT_depth_clip_enable`; on KosmicKrisp only `VK_EXT_custom_border_color`.
 - Re-run `tests/run_probes.sh` after changing any dependency version or patch to refresh these results.

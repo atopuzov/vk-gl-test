@@ -74,33 +74,65 @@ This is a smoke test only; it does not cover the full GL 3.3/4.1 feature set.
 
 ## OpenGL 3.3 core feature sweep (observed)
 
-`tests/gl_sweep.cpp` runs 19 small tests under the same override (`MESA_GL_VERSION_OVERRIDE=4.1FC`), each in
+`tests/gl_sweep.cpp` runs 54 small tests under the same override (`MESA_GL_VERSION_OVERRIDE=4.1FC`), each in
 its own process and checked by reading pixels or query results. It uses the app's own `glctx` library, so a
 failure can also be a `glctx` bug (none was seen). Raw per-test lines: `observations-raw.md`.
 
-| Group | Tests | MoltenVK arm64 / x86_64 | KosmicKrisp |
+Tests that depend on an optional capability **skip** instead of failing when the driver does not offer it
+(missing extension, rejected texture format, unrenderable target, no timer-query counters). When a skipped
+format is one that GL 3.3 core requires, the skip message says so. **No test skipped on this machine** (an
+Apple M4 Pro supports everything tested). The skip paths were exercised separately in a scratch build that
+asked for a fake extension and a bogus format; all three skip messages came out as intended. Skips will matter
+on other hardware, for example the Intel Mac.
+
+| Result | MoltenVK (arm64 and x86_64) | KosmicKrisp |
+|---|---|---|
+| Pass | 48 of 54 | 51 of 54 |
+| Fail | 6 | 3 |
+| Skip | 0 | 0 |
+
+What the 54 cover:
+- **Textures:** manual mip chain, `glGenerateMipmap`, sRGB, 2D array, cube map, 3D, texture buffer, sampler
+  objects, swizzle, R8UI, RG8, R16F, RGB10_A2, depth texture with shadow compare, wrap modes, S3TC (BC1),
+  RGTC (BC4), seamless cube maps.
+- **Vertex input and draws:** instancing, integer attributes, attribute divisor, primitive restart,
+  `glDrawElementsBaseVertex`, `glMultiDrawArrays`, point sprites.
+- **Shading and state:** UBO, uniform structs and arrays, derivatives, `discard`, `gl_FragDepth`,
+  `gl_ClipDistance`, flat/provoking vertex, blending, dual-source blending, logic op, depth test, stencil, scissor,
+  wireframe.
+- **Framebuffers:** MRT, blit with scaling, 4x MSAA resolve, RGBA32F target, sRGB framebuffer.
+- **Buffers, queries, sync:** mapped buffers, `glCopyBufferSubData`, pixel pack buffers, occlusion,
+  any-samples-passed and timer queries, fence sync.
+
+### Failures
+Four of these were validated by the same test passing on the other driver (or after a documented switch), so
+they are driver gaps, not test errors.
+
+| Test | MoltenVK | KosmicKrisp | Cause and validation |
 |---|---|---|---|
-| Textures | manual mip chain, `glGenerateMipmap`, sRGB texture, 2D texture array | pass | pass |
-| Buffers and shaders | std140 uniform block, instanced draw, mapped buffer read/write | pass | pass |
-| Framebuffers | 2 render targets, `glBlitFramebuffer` with 2x scaling, 4x MSAA renderbuffer + resolve, RGBA32F target | pass | pass |
-| Pipeline state | blending, depth test ordering, stencil, scissor | pass | pass |
-| Queries and sync | `GL_SAMPLES_PASSED` occlusion query, fence sync | pass | pass |
-| **Depth clamp** (`GL_DEPTH_CLAMP`) | geometry beyond the near plane must be drawn when clamping | **fail** (nothing drawn) | pass |
-| **Wireframe** (`glPolygonMode(GL_LINE)`) | triangle interior must stay empty | pass | **fail** (filled) |
+| `depth_clamp` | **fail** | pass | MoltenVK lacks `VK_EXT_depth_clip_enable`; passes on KosmicKrisp. |
+| `wireframe` | pass | **fail** | KosmicKrisp reports `fillModeNonSolid = 0`, so polygons stay filled. |
+| `logic_op` | **fail** | pass | MoltenVK reports `logicOp = 0`. |
+| `flat_provoking` | **fail** | pass | GL's default provoking vertex is the *last* vertex; MoltenVK returns the *first* vertex's colour in both conventions (no `VK_EXT_provoking_vertex`). This changes flat-shaded output. |
+| `timer_query` | **fail** | pass | `GL_TIME_ELAPSED` reports 64 counter bits but the result is 0 ns on MoltenVK. |
+| `border_clamp` | **fail** | **fail** | Neither driver offers `VK_EXT_custom_border_color` (Zink warns about it). Validated: on KosmicKrisp the same test **passes** with `MESA_KK_EXPERIMENTAL=custom_border` (the runner repeats this check). |
+| `cube_seamless_toggle` | **fail** | **fail** | See below. |
 
-17 of 19 tests pass on every variant. The two failures are real driver gaps, not test errors, because each
-passes on the other driver:
-- **MoltenVK has no working depth clamp.** It lacks `VK_EXT_depth_clip_enable`, which Zink also warns about
-  ("incorrect rendering will happen"). The control (clamp off draws nothing) passed, so only clamping is
-  broken. Anything relying on `GL_DEPTH_CLAMP` (shadow-map or stencil-shadow techniques, for example) is affected.
-- **KosmicKrisp has no wireframe mode.** It reports `fillModeNonSolid = 0`, so `GL_LINE` polygon mode renders
-  filled polygons (MoltenVK reports 1 and draws lines).
+**Seamless cube maps.** `cube_seamless` (setting `GL_TEXTURE_CUBE_MAP_SEAMLESS` once before the first draw)
+passes on both drivers: the filter blends across the face edge ((137,118,0) at 0.5% from the +X/+Y edge).
+Turning it **off** works the same way in a fresh process (clamped, pure red). But flipping the setting *between
+draws using the same texture* does not take effect (`cube_seamless_toggle` fails on both; the first setting
+sticks or the result is wrong, depending on order). I did not find the cause, so I don't know whether it is in
+Zink or below it. Applications that enable seamless cube maps once at start-up are unaffected.
 
-MSAA, sRGB and float targets work on this GPU. **What this does not tell you:** every result comes from an
-Apple M4 Pro GPU. MoltenVK's feature set depends on the GPU (its own source ties some features to
-`isAppleGPU`), so an Intel Mac with an Intel or AMD GPU may behave differently; the MSAA sample counts,
-texture formats and the depth-clamp result are the first things to re-check there. Re-run
-`tests/run_probes.sh` on that machine and compare.
+MSAA, sRGB, float targets, tessellation, instancing, UBOs, texture arrays, compressed BC1/BC4 and most of the
+rest work on both drivers on this GPU.
+
+**What this does not tell you:** every result comes from an Apple M4 Pro GPU. MoltenVK's feature set depends on
+the GPU (its own source ties some features to `isAppleGPU`), so an Intel Mac with an Intel or AMD GPU may
+differ: MSAA sample counts, texture formats (BC compression, float formats, RGB10_A2), depth clamp, timer
+queries and provoking vertex are the first things to re-check there. Re-run `tests/run_probes.sh` on that
+machine and compare; unsupported formats will show up as skips.
 
 ## Build note: minimum macOS version
 Everything is built with a minimum of **macOS 13.0 (Ventura)**, except the KosmicKrisp driver library
@@ -123,6 +155,11 @@ compare with `observations-raw.md`.
   runner uses a proper array and shows `GLSL 4.10`.
 - Geometry shaders: an outside claim that MoltenVK emulates them was **not** confirmed. They do not work on
   MoltenVK here.
+
+- The first version of the seamless-cube-map test switched the setting on and off in one process and appeared
+  to show "no seamless filtering on either driver". Probing in separate processes showed the filtering works;
+  the real finding is that toggling at run time is unreliable. The test was split into `cube_seamless` and
+  `cube_seamless_toggle`.
 
 ## Not tested
 - Performance (including the claim that KosmicKrisp avoids SPIRV-Cross overhead; it does use NIR-to-MSL

@@ -12,6 +12,13 @@ All dependencies are built from pinned sources (`deps/versions.env`), are isolat
 MacPorts, and are committed prebuilt under `deps/prebuilt/<arch>/` using **Git LFS**, so you don't have to
 rebuild them.
 
+## Requirements
+
+- **Running:** macOS 13 (Ventura) or later for the MoltenVK variants; macOS 26+ and Apple Silicon for the
+  KosmicKrisp variant. Ventura is only verified by the binaries' recorded minimum version, not by a run on
+  Ventura (see `docs/OBSERVATIONS.md`).
+- **Building the app:** CMake, Ninja and Xcode (everything else is in `deps/prebuilt`).
+
 ## Use
 
 ```sh

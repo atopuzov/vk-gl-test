@@ -102,12 +102,20 @@ Apple M4 Pro GPU. MoltenVK's feature set depends on the GPU (its own source ties
 texture formats and the depth-clamp result are the first things to re-check there. Re-run
 `tests/run_probes.sh` on that machine and compare.
 
-## Build note: minimum macOS version (observed)
-All binaries in `deps/prebuilt` and the app are built with a minimum of **macOS 14.0** (`vtool -show-build`
-reports `minos 14.0` on the app, SDL, MoltenVK, Mesa and the loader). They will not launch on older macOS
-such as Ventura (13). MoltenVK 1.4.2's own release notes give macOS 12 as its minimum, so the 14.0 comes from
-our build scripts (`MACOSX_DEPLOYMENT_TARGET` in `deps/scripts/common.sh`, `CMAKE_OSX_DEPLOYMENT_TARGET` in
-`CMakePresets.json`), not from the libraries.
+## Build note: minimum macOS version
+Everything is built with a minimum of **macOS 13.0 (Ventura)**, except the KosmicKrisp driver library
+(`libvulkan_kosmickrisp.dylib`), which stays at 14.0 because KosmicKrisp needs macOS 26 at runtime anyway. This
+was checked with `vtool -show-build` on every Mach-O file in the three app bundles: all `minos 13.0`, apart from
+that one library. The setting lives in `MACOSX_DEPLOYMENT_TARGET` (`deps/scripts/common.sh`), the x86_64 cross
+file (`deps/cross/macos-x86_64.ini`), and `CMakePresets.json`.
+
+**Not tested on Ventura itself** (no such machine here); only the binaries' recorded minimum was checked, plus
+the same render and feature-sweep results as before on macOS 27. MoltenVK 1.4.2 calls Metal APIs newer than
+macOS 13 (compiler warnings list residency sets, macOS 15; dynamic vertex stride and some vertex formats,
+macOS 14; and a few macOS 26 calls). Two of the macOS 14 ones I inspected are gated at runtime
+(`dynamicVertexStride = mvkOSVersionIsAtLeast(14.0, ...)`, and the stride calls use selectors), consistent with
+upstream supporting macOS 12; I did not audit every call. Run `tests/run_probes.sh` on the Ventura machine and
+compare with `observations-raw.md`.
 
 ## Corrections to earlier statements in this project
 - An early ad-hoc check suggested the GLSL string stayed `4.60` under the override. That was my shell mistake:

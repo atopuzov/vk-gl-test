@@ -19,6 +19,8 @@ cmake -G Ninja -S "$SRC_DIR/SDL" -B "$B" \
 cmake --build "$B"
 cmake --install "$B"
 # Drop pkgconfig (absolute prefix paths); keep lib/cmake (prefix-relative) for find_package.
-rm -rf "$PREFIX/lib/pkgconfig" "$PREFIX/share"
+# (only SDL's own files: other components install into share/ too, e.g. the Vulkan headers)
+rm -rf "$PREFIX/lib/pkgconfig" "$PREFIX/share/licenses/SDL3"
+rmdir "$PREFIX/share/licenses" 2>/dev/null || true
 /usr/bin/codesign --force -s - "$PREFIX"/lib/libSDL3.0.dylib
 "$SCRIPTS_DIR/verify_isolated.sh" "$PREFIX"

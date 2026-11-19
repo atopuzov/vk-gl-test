@@ -35,11 +35,11 @@ for v in "${VARIANTS[@]}"; do
     *) echo "unknown driver $drv" >&2; exit 2;;
   esac
   pre=(); [ "$arch" != "$(uname -m)" ] && pre=(arch -"$arch")
-  cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$P/include" "$ROOT/tests/vk_probe.c" -L"$P/lib" -lvulkan -Wl,-rpath,"$P/lib" -o "$D/vk_probe" || exit 1
-  cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$P/include" "$ROOT/tests/gl_probe.c" -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_probe" || exit 1
+  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$P/include" "$ROOT/tests/vk_probe.c" -L"$P/lib" -lvulkan -Wl,-rpath,"$P/lib" -o "$D/vk_probe" || exit 1
+  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$P/include" "$ROOT/tests/gl_probe.c" -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_probe" || exit 1
   # the feature sweep is C++ and uses the production glctx library + GLAD
-  cc -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$ROOT/third_party/glad/include" -c "$ROOT/third_party/glad/src/gl.c" -o "$D/glad.o" || exit 1
-  c++ -std=c++17 -arch "$arch" -mmacosx-version-min=14.0 -O1 -w -I"$ROOT/app" -I"$ROOT/third_party/glad/include" -I"$P/include" \
+  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$ROOT/third_party/glad/include" -c "$ROOT/third_party/glad/src/gl.c" -o "$D/glad.o" || exit 1
+  c++ -std=c++17 -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$ROOT/app" -I"$ROOT/third_party/glad/include" -I"$P/include" \
     "$ROOT/tests/gl_sweep.cpp" "$ROOT/app/glctx/gl_context.cpp" "$ROOT/app/glctx/runtime_env.cpp" "$D/glad.o" \
     -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_sweep" || exit 1
 

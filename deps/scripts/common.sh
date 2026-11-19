@@ -3,7 +3,7 @@ set -euo pipefail
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPTS_DIR/env.sh"
 source "$DEPS_ROOT/versions.env"
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=13.0
 SRC_DIR="$DEPS_ROOT/work/src"
 mkdir -p "$SRC_DIR"
 

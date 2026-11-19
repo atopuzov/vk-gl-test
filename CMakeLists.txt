@@ -32,7 +32,6 @@ find_library(MESA_EGL NAMES EGL PATHS "${DEPS_PREFIX}/lib" NO_DEFAULT_PATH REQUI
 if(APP_VULKAN_DRIVER STREQUAL "moltenvk")
   set(DRIVER_LIB_GLOBS "libMoltenVK*.dylib")
   set(ICD_GLOB "MoltenVK_icd.json")
-  set(APP_GL_VERSION_OVERRIDE "3.3FC")   # Zink on MoltenVK natively exposes only GL 2.1 (see deps/patches/README.md)
   set(APP_QUIET_VULKAN_DRIVER ON)
 elseif(APP_VULKAN_DRIVER STREQUAL "kosmickrisp")
   set(DRIVER_LIB_GLOBS "libvulkan_kosmickrisp*.dylib")
@@ -47,6 +46,9 @@ if(NOT ICD_COUNT EQUAL 1)
 endif()
 list(GET ICD_FILES 0 ICD_FILE)
 get_filename_component(ICD_NAME "${ICD_FILE}" NAME)
+
+# Zink on both Metal-backed drivers natively exposes only GL 2.1 (observed; see README), so request 3.3 core.
+set(APP_GL_VERSION_OVERRIDE "3.3FC")
 
 add_executable(app app/main.cpp)
 set_target_properties(app PROPERTIES

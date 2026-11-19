@@ -1098,6 +1098,346 @@ Result t_timer_query() {
   return {ns > 0, fmt("GL_TIME_ELAPSED around a draw: %llu ns (want > 0), counter bits %d", static_cast<unsigned long long>(ns), bits)};
 }
 
+
+// ===== more compressed formats, interpolation, texture levels =====
+Result t_tex_bptc() {
+  make_fbo(64, 64);
+  require_ext("GL_ARB_texture_compression_bptc");
+  while (glGetError() != GL_NO_ERROR) {}
+  const unsigned char block[16] = {0xC0, 0xFF, 0x1F, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};  // BC7 mode 6, solid red
+  GLuint tex;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8E8C /* COMPRESSED_RGBA_BPTC_UNORM */, 4, 4, 0, 16, block);
+  const GLenum e = glGetError();
+  if (e != GL_NO_ERROR) throw Skip{fmt("BC7 upload rejected (glGetError=0x%x)", e)};
+  param_nearest_clamp(GL_TEXTURE_2D);
+  GLuint p = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = texture(t, vec2(0.5)); }\n");
+  draw_full(p, 0, 0, 0);
+  Px px = read_px(32, 32);
+  return {is(px, 255, 1, 1, 6), "BPTC/BC7 solid red block, got " + show(px) + ", expected about (255,1,1)"};
+}
+
+Result t_tex_etc2() {
+  make_fbo(64, 64);
+  while (glGetError() != GL_NO_ERROR) {}
+  // ETC2 RGB8 block in ETC1-compatible differential mode: base red (R5=31), zero deltas, zero indices.
+  const unsigned char block[8] = {0xF8, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+  GLuint tex;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x9274 /* COMPRESSED_RGB8_ETC2 */, 4, 4, 0, 8, block);
+  const GLenum e = glGetError();
+  if (e != GL_NO_ERROR) throw Skip{fmt("ETC2 upload rejected (glGetError=0x%x); ETC2 is optional on desktop GL 3.3", e)};
+  param_nearest_clamp(GL_TEXTURE_2D);
+  GLuint p = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = texture(t, vec2(0.5)); }\n");
+  draw_full(p, 0, 0, 0);
+  Px px = read_px(32, 32);
+  return {px.r > 230 && px.g < 20 && px.b < 20, "ETC2 RGB8 base-red block, got " + show(px) + ", expected a strong red (r>230, g,b<20)"};
+}
+
+Result t_noperspective() {
+  make_fbo(64, 64);
+  GLuint p = make_program(
+      "smooth out float tS; noperspective out float tN;\n"
+      "void main() { vec2 c[4] = vec2[4](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));\n"
+      "  vec2 q = c[gl_VertexID]; float w = q.x > 0.5 ? 4.0 : 1.0;\n"
+      "  tS = q.x; tN = q.x; gl_Position = vec4(mix(vec2(-1), vec2(1), q) * w, 0.0, w); }\n",
+      "smooth in float tS; noperspective in float tN; uniform int uMode; out vec4 c;\n"
+      "void main() { c = vec4(uMode == 0 ? tS : tN, 0, 0, 1); }\n");
+  glUseProgram(p);
+  glUniform1i(glGetUniformLocation(p, "uMode"), 0);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  Px smooth = read_px(32, 32);
+  glUniform1i(glGetUniformLocation(p, "uMode"), 1);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  Px nop = read_px(32, 32);
+  return {smooth.r >= 45 && smooth.r <= 60 && nop.r >= 122 && nop.r <= 138,
+          fmt("left w=1, right w=4: perspective-correct %d (want about 52), noperspective %d (want about 129)", smooth.r, nop.r)};
+}
+
+Result t_tex_base_level() {
+  make_fbo(64, 64);
+  GLuint tex;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  unsigned char l0[4 * 4 * 4], l1[2 * 2 * 4], l2[4];
+  for (int i = 0; i < 16; i++) { l0[i*4] = 255; l0[i*4+1] = 0; l0[i*4+2] = 0; l0[i*4+3] = 255; }
+  for (int i = 0; i < 4; i++) { l1[i*4] = 0; l1[i*4+1] = 255; l1[i*4+2] = 0; l1[i*4+3] = 255; }
+  l2[0] = 0; l2[1] = 0; l2[2] = 255; l2[3] = 255;
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, l0);
+  glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, l1);
+  glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, l2);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 2);
+  GLuint p = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = textureLod(t, vec2(0.5), 0.0); }\n");
+  draw_full(p, 0, 0, 0);
+  Px px = read_px(32, 32);
+  return {is(px, 0, 255, 0), "GL_TEXTURE_BASE_LEVEL=1, textureLod 0 selects the green level, got " + show(px) + ", expected green"};
+}
+
+// ===== render-target variants =====
+Result t_fbo_array_layer() {
+  GLuint arr;
+  glGenTextures(1, &arr);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, arr);
+  glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 8, 8, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  param_nearest_clamp(GL_TEXTURE_2D_ARRAY);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  for (int layer = 0; layer < 2; layer++) {
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, arr, 0, layer);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"array-layer attachment not supported (framebuffer incomplete)"};
+    glViewport(0, 0, 8, 8);
+    glClearColor(layer == 0 ? 1.0f : 0.0f, layer == 0 ? 0.0f : 1.0f, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+  make_fbo(64, 64);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, arr);
+  GLuint p = make_program(VS_QUAD, "uniform sampler2DArray t; uniform int uLayer; out vec4 c; void main(){ c = texelFetch(t, ivec3(4, 4, uLayer), 0); }\n");
+  glUseProgram(p);
+  glUniform1i(glGetUniformLocation(p, "uLayer"), 0);
+  draw_full(p, 0, 0, 0);
+  Px a = read_px(32, 32);
+  glUniform1i(glGetUniformLocation(p, "uLayer"), 1);
+  draw_full(p, 0, 0, 0);
+  Px b = read_px(32, 32);
+  return {is(a, 255, 0, 0) && is(b, 0, 255, 0), "rendered into array layers 0 and 1, read back layer 0 " + show(a) + " (want red), layer 1 " + show(b) + " (want green)"};
+}
+
+Result t_fbo_cube_face() {
+  GLuint cube;
+  glGenTextures(1, &cube);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+  for (int i = 0; i < 6; i++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGBA8, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  param_nearest_clamp(GL_TEXTURE_CUBE_MAP);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  const struct { GLenum face; float r, g, b; } faces[2] = {{GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 0, 0, 1}, {GL_TEXTURE_CUBE_MAP_POSITIVE_X, 1, 0, 0}};
+  for (auto &fc : faces) {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, fc.face, cube, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"cube-face attachment not supported (framebuffer incomplete)"};
+    glViewport(0, 0, 8, 8);
+    glClearColor(fc.r, fc.g, fc.b, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+  make_fbo(64, 64);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+  GLuint p = make_program(VS_QUAD, "uniform samplerCube t; uniform vec3 uDir; out vec4 c; void main(){ c = texture(t, uDir); }\n");
+  glUseProgram(p);
+  glUniform3f(glGetUniformLocation(p, "uDir"), 0, 0, -1);
+  draw_full(p, 0, 0, 0);
+  Px z = read_px(32, 32);
+  glUniform3f(glGetUniformLocation(p, "uDir"), 1, 0, 0);
+  draw_full(p, 0, 0, 0);
+  Px x = read_px(32, 32);
+  return {is(z, 0, 0, 255) && is(x, 255, 0, 0), "rendered into cube faces -Z and +X, sampled -Z " + show(z) + " (want blue), +X " + show(x) + " (want red)"};
+}
+
+Result t_fbo_mip_level() {
+  GLuint tex;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  for (int l = 0; l < 4; l++) glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, 8 >> l, 8 >> l, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 2);  // the 2x2 level
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"mip-level attachment not supported (framebuffer incomplete)"};
+  glViewport(0, 0, 2, 2);
+  glClearColor(0, 1, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  make_fbo(64, 64);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  GLuint p = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = textureLod(t, vec2(0.5), 2.0); }\n");
+  draw_full(p, 0, 0, 0);
+  Px px = read_px(32, 32);
+  return {is(px, 0, 255, 0), "rendered into mip level 2, sampled it back, got " + show(px) + ", expected green"};
+}
+
+// Renders a quad at NDC z = 0 (window depth 0.5) into a depth-only FBO backed by a depth texture.
+GLuint render_depth_only_texture() {
+  GLuint dt;
+  glGenTextures(1, &dt);
+  glBindTexture(GL_TEXTURE_2D, dt);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 64, 64, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+  param_nearest_clamp(GL_TEXTURE_2D);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, dt, 0);
+  glDrawBuffer(GL_NONE);
+  glReadBuffer(GL_NONE);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"depth-only framebuffer not supported (framebuffer incomplete)"};
+  glViewport(0, 0, 64, 64);
+  glEnable(GL_DEPTH_TEST);
+  glClearDepth(1.0);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  GLuint p = make_program(VS_QUAD, FS_COLOR);
+  draw_full(p, 0, 0, 0, 1, 0.0f);
+  return dt;
+}
+
+Result t_fbo_depth_sample() {
+  GLuint dt = render_depth_only_texture();
+  make_fbo(64, 64);
+  glDisable(GL_DEPTH_TEST);
+  glBindTexture(GL_TEXTURE_2D, dt);
+  GLuint q = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = vec4(texture(t, vec2(0.5)).r, 0, 0, 1); }\n");
+  draw_full(q, 0, 0, 0);
+  Px px = read_px(32, 32);
+  return {is(px, 128, 0, 0, 3), "depth-only FBO, depth texture sampled in a shader: red=" + fmt("%d", px.r) + " (want about 128 = 0.5)"};
+}
+
+Result t_readpixels_depth() {
+  render_depth_only_texture();
+  float d = -1;
+  glReadPixels(32, 32, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &d);
+  return {std::fabs(d - 0.5f) < 0.01f, fmt("glReadPixels(GL_DEPTH_COMPONENT) from a depth-only FBO: %g, expected 0.5", d)};
+}
+
+Result t_readback_bgra() {
+  make_fbo(64, 64);
+  glClearColor(1.0f, 0.5f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  unsigned char p[4] = {0};
+  glReadPixels(32, 32, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, p);
+  const bool ok = p[0] < 5 && p[1] >= 126 && p[1] <= 129 && p[2] > 250 && p[3] > 250;
+  return {ok, fmt("glReadPixels GL_BGRA of orange: bytes %d,%d,%d,%d, expected 0,128,255,255", p[0], p[1], p[2], p[3])};
+}
+
+Result t_float16_target() {
+  make_fbo(8, 8, 1, GL_RGBA16F, 0, true);
+  glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  float px[4] = {0};
+  glReadPixels(4, 4, 1, 1, GL_RGBA, GL_FLOAT, px);
+  const bool ok = std::fabs(px[0] - 0.25f) < 1e-3f && std::fabs(px[1] - 0.5f) < 1e-3f && std::fabs(px[2] - 0.75f) < 1e-3f;
+  return {ok, fmt("RGBA16F target, got (%g,%g,%g), expected (0.25,0.5,0.75)", px[0], px[1], px[2])};
+}
+
+Result t_int_target() {
+  GLuint tex;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  while (glGetError() != GL_NO_ERROR) {}
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, 8, 8, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+  if (glGetError() != GL_NO_ERROR) throw Skip{"R32UI texture format not supported -- NOTE: GL 3.3 core requires it"};
+  param_nearest_clamp(GL_TEXTURE_2D);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"R32UI render target not supported (framebuffer incomplete)"};
+  glViewport(0, 0, 8, 8);
+  GLuint p = make_program(VS_QUAD, "layout(location=0) out uint c; void main(){ c = 1234u; }\n");
+  draw_full(p, 0, 0, 0);
+  GLuint v = 0;
+  glReadPixels(4, 4, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &v);
+  return {v == 1234u, fmt("R32UI render target, shader wrote 1234, read back %u", v)};
+}
+
+Result t_ubo_range() {
+  make_fbo(64, 64);
+  GLint align = 0;
+  glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+  if (align <= 0 || align > 4096) return {false, fmt("implausible GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT %d", align)};
+  GLuint p = make_program(VS_QUAD, "layout(std140) uniform B { vec4 color; }; out vec4 c; void main(){ c = color; }\n");
+  glUniformBlockBinding(p, glGetUniformBlockIndex(p, "B"), 0);
+  GLuint buf;
+  glGenBuffers(1, &buf);
+  glBindBuffer(GL_UNIFORM_BUFFER, buf);
+  glBufferData(GL_UNIFORM_BUFFER, 2 * align, nullptr, GL_STATIC_DRAW);
+  const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1};
+  glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof red, red);
+  glBufferSubData(GL_UNIFORM_BUFFER, align, sizeof green, green);
+  glBindBufferRange(GL_UNIFORM_BUFFER, 0, buf, 0, 16);
+  draw_full(p, 0, 0, 0);
+  Px a = read_px(32, 32);
+  glBindBufferRange(GL_UNIFORM_BUFFER, 0, buf, align, 16);
+  draw_full(p, 0, 0, 0);
+  Px b = read_px(32, 32);
+  return {is(a, 255, 0, 0) && is(b, 0, 255, 0), "glBindBufferRange offset 0 -> " + show(a) + " (want red), " + fmt("offset %d -> ", align) + show(b) + " (want green)"};
+}
+
+Result t_clear_buffer() {
+  GLuint ct, ds;
+  glGenTextures(1, &ct);
+  glBindTexture(GL_TEXTURE_2D, ct);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  param_nearest_clamp(GL_TEXTURE_2D);
+  glGenTextures(1, &ds);
+  glBindTexture(GL_TEXTURE_2D, ds);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, 64, 64, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+  param_nearest_clamp(GL_TEXTURE_2D);
+  GLuint f;
+  glGenFramebuffers(1, &f);
+  glBindFramebuffer(GL_FRAMEBUFFER, f);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ct, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, ds, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw Skip{"depth-stencil texture attachment not supported (framebuffer incomplete)"};
+  glViewport(0, 0, 64, 64);
+  const float green[4] = {0, 1, 0, 1};
+  glClearBufferfv(GL_COLOR, 0, green);
+  glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.25f, 7);
+  Px c = read_px(32, 32);
+  unsigned char st = 0;
+  glReadPixels(32, 32, 1, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, &st);
+  // depth is checked through a shader, so a broken depth read-back (see readpixels_depth) cannot hide or fake it
+  make_fbo(64, 64);
+  glBindTexture(GL_TEXTURE_2D, ds);
+  GLuint q = make_program(VS_QUAD, "uniform sampler2D t; out vec4 c; void main(){ c = vec4(texture(t, vec2(0.5)).r, 0, 0, 1); }\n");
+  draw_full(q, 0, 0, 0);
+  Px d = read_px(32, 32);
+  return {is(c, 0, 255, 0) && is(d, 64, 0, 0, 3) && st == 7,
+          "glClearBuffer: colour " + show(c) + " (want green), depth sampled red=" + fmt("%d (want about 64 = 0.25), stencil %d (want 7)", d.r, st)};
+}
+
+Result t_line_width() {
+  make_fbo(64, 64);
+  GLfloat range[2] = {0, 0};
+  glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, range);
+  if (range[1] <= 1.0f) throw Skip{fmt("wide lines not supported (GL_ALIASED_LINE_WIDTH_RANGE max %g)", range[1])};
+  GLuint p = make_program(VS_TRI, FS_COLOR);
+  glUseProgram(p);
+  const float v[6] = {-0.9f, 0, 0.9f, 0, 0, 0};
+  glUniform2fv(glGetUniformLocation(p, "uV"), 3, v);
+  glUniform4f(glGetUniformLocation(p, "uColor"), 0, 1, 0, 1);
+  glLineWidth(6.0f);
+  glDrawArrays(GL_LINES, 0, 2);
+  Px mid = read_px(32, 32), up = read_px(32, 34), down = read_px(32, 29);
+  return {is(mid, 0, 255, 0) && is(up, 0, 255, 0) && is(down, 0, 255, 0),
+          "6-pixel-wide line, centre " + show(mid) + ", +2px " + show(up) + ", -3px " + show(down) + " (all want green)"};
+}
+
+Result t_limits_3_3() {
+  struct L { const char *name; GLenum e; GLint min; };
+  const L limits[] = {
+      {"MAX_TEXTURE_SIZE", GL_MAX_TEXTURE_SIZE, 1024},           {"MAX_3D_TEXTURE_SIZE", GL_MAX_3D_TEXTURE_SIZE, 256},
+      {"MAX_CUBE_MAP_TEXTURE_SIZE", GL_MAX_CUBE_MAP_TEXTURE_SIZE, 1024}, {"MAX_ARRAY_TEXTURE_LAYERS", GL_MAX_ARRAY_TEXTURE_LAYERS, 256},
+      {"MAX_RENDERBUFFER_SIZE", GL_MAX_RENDERBUFFER_SIZE, 1024}, {"MAX_COLOR_ATTACHMENTS", GL_MAX_COLOR_ATTACHMENTS, 8},
+      {"MAX_DRAW_BUFFERS", GL_MAX_DRAW_BUFFERS, 8},              {"MAX_SAMPLES", GL_MAX_SAMPLES, 4},
+      {"MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, 16}, {"MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, 16},
+      {"MAX_UNIFORM_BLOCK_SIZE", GL_MAX_UNIFORM_BLOCK_SIZE, 16384}, {"MAX_UNIFORM_BUFFER_BINDINGS", GL_MAX_UNIFORM_BUFFER_BINDINGS, 36},
+      {"MAX_VERTEX_UNIFORM_BLOCKS", GL_MAX_VERTEX_UNIFORM_BLOCKS, 12}, {"MAX_FRAGMENT_UNIFORM_BLOCKS", GL_MAX_FRAGMENT_UNIFORM_BLOCKS, 12},
+      {"MAX_VARYING_COMPONENTS", GL_MAX_VARYING_COMPONENTS, 60}, {"MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 48}};
+  std::string all, low;
+  for (const L &l : limits) {
+    GLint v = 0;
+    glGetIntegerv(l.e, &v);
+    all += fmt(" %s=%d", l.name, v);
+    if (v < l.min) low += fmt(" %s=%d(<%d)", l.name, v, l.min);
+  }
+  return {low.empty(), low.empty() ? "all GL 3.3 minimum limits met:" + all : "below the GL 3.3 minimum:" + low + " | all:" + all};
+}
+
 void register_tests() {
   tests() = {{"tex_mip_manual", t_tex_mip_manual}, {"tex_genmip", t_tex_genmip}, {"tex_srgb", t_tex_srgb},
              {"tex_array", t_tex_array},           {"ubo", t_ubo},                {"instancing", t_instancing},
@@ -1117,7 +1457,12 @@ void register_tests() {
              {"clip_distance", t_clip_distance}, {"flat_provoking", t_flat_provoking}, {"derivatives", t_derivatives},
              {"uniform_struct_array", t_uniform_struct_array}, {"logic_op", t_logic_op},
              {"framebuffer_srgb", t_framebuffer_srgb}, {"buffer_copy", t_buffer_copy}, {"pbo_readback", t_pbo_readback},
-             {"any_samples_passed", t_any_samples_passed}, {"timer_query", t_timer_query}};
+             {"any_samples_passed", t_any_samples_passed}, {"timer_query", t_timer_query},
+             {"tex_bptc", t_tex_bptc}, {"tex_etc2", t_tex_etc2}, {"noperspective", t_noperspective},
+             {"tex_base_level", t_tex_base_level}, {"fbo_array_layer", t_fbo_array_layer}, {"fbo_cube_face", t_fbo_cube_face},
+             {"fbo_mip_level", t_fbo_mip_level}, {"fbo_depth_sample", t_fbo_depth_sample}, {"readpixels_depth", t_readpixels_depth}, {"readback_bgra", t_readback_bgra},
+             {"float16_target", t_float16_target}, {"int_target", t_int_target}, {"ubo_range", t_ubo_range},
+             {"clear_buffer", t_clear_buffer}, {"line_width", t_line_width}, {"limits_3_3", t_limits_3_3}};
 }
 
 }  // namespace

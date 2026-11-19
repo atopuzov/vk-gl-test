@@ -50,6 +50,11 @@ from `eglGetProcAddress`.
 - KosmicKrisp is arm64/macOS 26+ only; there is no x86_64 KosmicKrisp.
 - x86_64 builds were tested under Rosetta on an Apple Silicon Mac only, not on an Intel Mac.
 
+## Test results
+
+What was measured about GL support on these drivers (transform feedback, geometry/tessellation shaders,
+version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`.
+
 ## Isolation
 
 - `deps/scripts/env.sh` gives a sanitized build environment (no Homebrew/MacPorts on `PATH`, no

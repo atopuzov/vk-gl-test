@@ -66,6 +66,10 @@ function loading live in `app/glctx/` (EGL + [GLAD](third_party/README.md)), not
 - KosmicKrisp only warns about `VK_EXT_custom_border_color`. Mesa's docs say `MESA_KK_EXPERIMENTAL=custom_border`
   advertises it; in an earlier ad-hoc run with `MESA_KK_EXPERIMENTAL=all` the warning disappeared and native
   GL stayed 2.1 (not part of `tests/`, so not re-checked since).
+- **Not a conformant GL 3.3 implementation.** The Zink stacks work for applications that avoid transform
+  feedback, geometry shaders and a few other features (MoltenVK: 64 of 75 sweep tests pass, KosmicKrisp: 69,
+  Apple native: 72 of the 72 it runs). Details and verdict: "Suitability for OpenGL 3.3 applications" in
+  `docs/OBSERVATIONS.md`.
 - Every frame is read back from the GPU; this is a demo, not a high-performance path.
 - KosmicKrisp is arm64/macOS 26+ only; there is no x86_64 KosmicKrisp.
 - x86_64 builds were tested under Rosetta on an Apple Silicon Mac only, not on an Intel Mac.

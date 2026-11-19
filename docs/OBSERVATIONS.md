@@ -137,7 +137,7 @@ other Zink driver or after a documented switch, so none is a test error.
 | `readpixels_depth` | **fail** | pass | `glReadPixels(GL_DEPTH_COMPONENT)` returns 0 on MoltenVK. Isolated: sampling the same depth texture in a shader gives the right value (`fbo_depth_sample` passes), and `glClearBuffer` depth is also right when sampled (`clear_buffer` passes), so only the depth **read-back** is broken. |
 | `transform_feedback` | **fail** | **fail** | Neither driver has `VK_EXT_transform_feedback`; captures zeros and raises `GL_INVALID_ENUM`. Native passes. |
 | `geometry_shader` | **fail** (compile error) | **fail** (draws nothing, no GL error) | Neither has the Vulkan `geometryShader` feature. Native passes. |
-| `limits_3_3` | **fail** | pass | MoltenVK's `MAX_FRAGMENT_INPUT_COMPONENTS` is 124, below the 128 I recall as the GL 3.3 minimum (from memory, not checked against the spec text). KosmicKrisp and native report 128. |
+| `limits_3_3` | **fail** | pass | MoltenVK's `MAX_FRAGMENT_INPUT_COMPONENTS` is 124, below the GL 3.3 minimum of 128 (checked in the implementation-dependent limits tables of the OpenGL 3.3 core specification, `glspec33.core.pdf`, dated 2010-03-11). KosmicKrisp and native report 128. |
 | `border_clamp` | **fail** | **fail** | Neither driver offers `VK_EXT_custom_border_color` (Zink warns about it). Validated: on KosmicKrisp the same test **passes** with `MESA_KK_EXPERIMENTAL=custom_border` (the runner repeats this check). |
 | `cube_seamless_toggle` | **fail** | **fail** | See below. |
 
@@ -172,6 +172,53 @@ the GPU (its own source ties some features to `isAppleGPU`), so an Intel Mac wit
 differ: MSAA sample counts, texture formats (BC compression, float formats, RGB10_A2), depth clamp, timer
 queries and provoking vertex are the first things to re-check there. Re-run `tests/run_probes.sh` on that
 machine and compare; unsupported formats will show up as skips.
+
+## Suitability for OpenGL 3.3 applications
+Assessment from the sweep above (one machine; Apple M4 Pro, macOS 27.0.1). Observed facts are marked as such;
+the rest is judgement.
+
+| | MoltenVK | KosmicKrisp | Native (Apple) |
+|---|---|---|---|
+| Sweep (75 tests) | 64 pass, 10 fail, 1 skip | 69 pass, 5 fail, 1 skip | 72 pass, 0 fail, 3 skip |
+| Conforms to GL 3.3 core | no | no | passes everything it runs |
+
+**What works on both Zink stacks (observed):** GLSL 330, VAOs, UBOs, instancing, FBOs with MRT, MSAA resolve, float
+and integer targets, most texture types and formats (including S3TC, RGTC and BPTC), queries (apart from the
+MoltenVK timer), fence sync, depth/stencil/scissor, dual-source blend and tessellation. The test scene renders
+pixel-identically to native.
+
+**What does not work (observed), by GL version where the feature became core:**
+- **Transform feedback (core since GL 3.0): fails on both.** Zeros are captured and `GL_INVALID_ENUM` is set.
+- **Geometry shaders (core since GL 3.2): fail on both.** MoltenVK gives a compile error; KosmicKrisp compiles,
+  draws nothing and raises no GL error, which is the worse failure mode because an application cannot detect it.
+- **MoltenVK only:** `depth_clamp`, `logic_op`, flat-shading provoking vertex (last-vertex convention is wrong),
+  `GL_TIME_ELAPSED`, depth `glReadPixels` from a depth-only FBO, and a limit below the GL 3.3 minimum
+  (`MAX_FRAGMENT_INPUT_COMPONENTS` 124 vs 128).
+- **KosmicKrisp only:** `GL_LINE` polygon mode stays filled (`fillModeNonSolid = 0`).
+- **Both:** `GL_CLAMP_TO_BORDER` with a custom colour (passes on KosmicKrisp with
+  `MESA_KK_EXPERIMENTAL=custom_border`), and toggling seamless cube maps between draws.
+- Wide lines (above width 1) are unsupported on all three stacks, native included.
+
+**Verdict (judgement):** an application can use either stack if it avoids transform feedback, geometry shaders and
+the stack-specific gaps above. Simple renderers, viewers, UI toolkits and engines that stay within the common
+core fit. An application that needs any missing feature must be changed. Feature-detecting `GL_VERSION` is not
+enough: both stacks report 3.3 (or 4.1) only because of `MESA_GL_VERSION_OVERRIDE`, and that override does not
+add features. KosmicKrisp is closer to conformant than MoltenVK on this hardware.
+
+**Integration costs (observed):**
+- The context cannot come from `SDL_GL_CreateContext`: on macOS that gives Apple's OpenGL. The application must
+  use the surfaceless EGL path (`glctx`), render into an FBO, read every frame back with `glReadPixels` and
+  present it through an SDL texture (see `ARCHITECTURE.md`).
+- The MoltenVK variant needs a local MoltenVK patch (`nullDescriptor`), and a local Mesa EGL patch is used by
+  every Zink variant (`deps/patches/README.md`).
+
+**Value compared with native (judgement):** Apple's own OpenGL passes every test it runs, so Zink is only worth
+it to get beyond OpenGL 4.1 or to avoid Apple's deprecated OpenGL. Only GL 3.3 features were tested, and the
+version override does not unlock 4.x features, so on these results Zink does not currently get beyond 4.1.
+
+**Not established:** performance (none measured; the per-frame read-back is likely a large cost, but that is a
+guess); behaviour on Intel or AMD GPUs and on Ventura (see below); the cause of the 2.1 native cap (inferred
+above) and of the seamless-toggle failure.
 
 ## Build note: minimum macOS version
 Everything is built with a minimum of **macOS 13.0 (Ventura)**, except the KosmicKrisp driver library

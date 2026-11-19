@@ -8,12 +8,16 @@ REPO_ROOT="$(cd "$DEPS_ROOT/.." && pwd)"
 # Resolve host tools before sanitizing PATH; expose them via a private bin dir.
 TOOLS_BIN="$DEPS_ROOT/work/tools-bin"
 mkdir -p "$TOOLS_BIN"
+# Remember the caller's original PATH once, so re-sourcing in a sanitized shell is idempotent.
+export DEPS_ORIG_PATH="${DEPS_ORIG_PATH:-$PATH}"
 for t in cmake ninja meson git python3 pkgconf; do
-  p="$(command -v "$t" 2>/dev/null || true)"
-  [ -n "$p" ] && ln -sf "$p" "$TOOLS_BIN/$t"
+  p="$(PATH="$DEPS_ORIG_PATH" command -v "$t" 2>/dev/null || true)"
+  # never link a tool to itself (or to our own tools-bin)
+  case "$p" in "$TOOLS_BIN"/*|"") continue;; esac
+  ln -sf "$p" "$TOOLS_BIN/$t"
 done
 
-export PATH="$TOOLS_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="$DEPS_ROOT/work/tools/bin:$TOOLS_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
 export PKG_CONFIG_LIBDIR="$DEPS_ROOT/work/pkgconfig-empty"
 mkdir -p "$PKG_CONFIG_LIBDIR"
 unset PKG_CONFIG_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH \

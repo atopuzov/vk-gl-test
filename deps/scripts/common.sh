@@ -22,3 +22,17 @@ fetch_src() {
 # arch name (arm64|x86_64) validation
 check_arch() { case "$1" in arm64|x86_64) ;; *) echo "arch must be arm64|x86_64" >&2; exit 2;; esac; }
 prefix_for() { echo "$REPO_ROOT/deps/prebuilt/$1"; }
+
+# apply_patches <src-name>  -> resets tracked files in $SRC_DIR/<name> to the pinned commit,
+# then applies deps/patches/<name>/*.patch in order. Idempotent.
+apply_patches() {
+  local name=$1 d="$SRC_DIR/$1" pdir="$DEPS_ROOT/patches/$1" p
+  git -C "$d" checkout --quiet -- .
+  [ -d "$pdir" ] || return 0
+  for p in "$pdir"/*.patch; do
+    [ -f "$p" ] || continue
+    git -C "$d" apply --check "$p"
+    git -C "$d" apply "$p"
+    echo "applied $(basename "$p") to $name"
+  done
+}

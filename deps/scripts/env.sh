@@ -16,6 +16,7 @@ for t in cmake ninja meson git python3 pkgconf; do
   case "$p" in "$TOOLS_BIN"/*|"") continue;; esac
   ln -sf "$p" "$TOOLS_BIN/$t"
 done
+[ -e "$TOOLS_BIN/pkgconf" ] && ln -sf pkgconf "$TOOLS_BIN/pkg-config"
 
 export PATH="$DEPS_ROOT/work/tools/bin:$TOOLS_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
 export PKG_CONFIG_LIBDIR="$DEPS_ROOT/work/pkgconfig-empty"

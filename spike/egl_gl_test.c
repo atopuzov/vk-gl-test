@@ -26,10 +26,19 @@ int main(void) {
     const EGLint a2[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
     if (!eglChooseConfig(dpy, a2, &cfg, 1, &n) || n < 1) { fprintf(stderr, "no config 0x%x\n", eglGetError()); return 1; }
   }
-  const EGLint ctx_attr[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-                              EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
-  EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
-  if (ctx == EGL_NO_CONTEXT) { fprintf(stderr, "eglCreateContext failed 0x%x\n", eglGetError()); return 1; }
+  static const int tries[][3] = { {4,6,1},{4,5,1},{4,1,1},{4,0,1},{3,3,1},{3,2,1},{3,1,0},{3,0,0},{2,1,0} };
+  EGLContext ctx = EGL_NO_CONTEXT;
+  for (unsigned i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
+    EGLint a[] = { EGL_CONTEXT_MAJOR_VERSION, tries[i][0], EGL_CONTEXT_MINOR_VERSION, tries[i][1],
+                   EGL_CONTEXT_OPENGL_PROFILE_MASK,
+                   tries[i][2] ? EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT : EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT,
+                   EGL_NONE };
+    ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, a);
+    printf("try GL %d.%d %s: %s (0x%x)\n", tries[i][0], tries[i][1], tries[i][2] ? "core" : "compat",
+           ctx == EGL_NO_CONTEXT ? "fail" : "OK", eglGetError());
+    if (ctx != EGL_NO_CONTEXT) break;
+  }
+  if (ctx == EGL_NO_CONTEXT) { fprintf(stderr, "no context\n"); return 1; }
   if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) { fprintf(stderr, "makeCurrent failed 0x%x\n", eglGetError()); return 1; }
 
   LOAD(PFNGLGETSTRINGPROC, glGetString)

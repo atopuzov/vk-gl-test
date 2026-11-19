@@ -10,5 +10,5 @@ VENV="$DEPS_ROOT/venv"
 OUT="$REPO_ROOT/third_party/glad"
 rm -rf "$OUT"
 "$VENV/bin/glad" --api "gl:core=4.1" --extensions GL_KHR_debug --reproducible --quiet \
-  --out-path "$OUT" c --alias
+  --out-path "$OUT" c
 echo "generated $OUT with glad2 $GLAD_VERSION"

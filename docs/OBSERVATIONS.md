@@ -83,5 +83,7 @@ This is a smoke test only; it does not cover the full GL 3.3/4.1 feature set.
 - Performance (including the claim that KosmicKrisp avoids SPIRV-Cross overhead; it does use NIR-to-MSL
   directly, per source, but nothing was timed).
 - Real Intel hardware, other Apple GPUs, other macOS versions, other Mesa/MoltenVK versions.
-- Whether `MESA_KK_EXPERIMENTAL` options change any result.
+- `MESA_KK_EXPERIMENTAL`: only one ad-hoc run exists (with `all`: the Zink `custom_border_color` warning
+  disappeared and native GL stayed 2.1). It is not part of `tests/`, so it has not been repeated or checked
+  against the behaviour tests.
 - Anything beyond the smoke tests above (no conformance suite).

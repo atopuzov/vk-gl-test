@@ -20,12 +20,22 @@ To add a patch: edit the checkout under `deps/work/src/<name>`, then
 |---|---|
 | `0001-report-robustness2-nullDescriptor.patch` | Zink (Mesa 26.3.1 and current Mesa `main`) refuses to start unless the device reports `robustness2.nullDescriptor`; MoltenVK 1.4.2 (and current `main`) hardcodes it to `false`. The patch reports `true`. Experimental: verified only that Zink starts and a basic GL render is correct on Apple M4 Pro; MoltenVK's behaviour for `VK_NULL_HANDLE` descriptors in other situations is untested. |
 
-## Known limitations of the resulting stack (observed with the spike, Mesa 26.3.1 + MoltenVK 1.4.2)
+## Known limitations of the resulting stack (Mesa 26.3.1, MoltenVK 1.4.2, KosmicKrisp from the same Mesa)
 
-- Zink over MoltenVK natively exposes only GL 2.1 here (3.0+ context creation fails with
-  `EGL_BAD_MATCH`). The cause is not verified. Running with `MESA_GL_VERSION_OVERRIDE=3.3FC
-  MESA_GLSL_VERSION_OVERRIDE=330` gives a working 3.3 core context for basic rendering.
-- Zink warns that MoltenVK lacks `logicOp` and `VK_EXT_custom_border_color`.
+Measured on one machine (Apple M4 Pro, macOS 27.0.1); details and the raw output are in
+[`../../docs/OBSERVATIONS.md`](../../docs/OBSERVATIONS.md) and `../../docs/observations-raw.md`.
+
+- Through Zink, **both** MoltenVK and KosmicKrisp natively expose only GL 2.1 (3.0+ context creation fails
+  with `EGL_BAD_MATCH`). Neither driver reports `VK_EXT_transform_feedback`, which Mesa requires for GL 3.0
+  (read from the source; the cause was not isolated by experiment). `MESA_GL_VERSION_OVERRIDE=4.1FC
+  MESA_GLSL_VERSION_OVERRIDE=410` creates a 4.1 core context on both, but does not add the features:
+  - Transform feedback does not work (captures zeros, `GL_INVALID_ENUM`).
+  - Geometry shaders do not work: a compile error on MoltenVK; on KosmicKrisp they compile and silently
+    draw nothing.
+  - GLSL 3.30/4.10 draws and a tessellation pipeline did work in the smoke tests.
+- Zink warns that MoltenVK lacks `logicOp`, `VK_EXT_custom_border_color` and (at draw time)
+  `VK_EXT_depth_clip_enable`; on KosmicKrisp only `VK_EXT_custom_border_color`.
+- Re-run `tests/run_probes.sh` after changing any dependency version or patch to refresh these results.
 
 Note for Mesa: its `CLAUDE.md` asks AI agents not to contribute to Mesa upstream or write prose for
 it. These patches are local build fixes only; if you submit one upstream, write the text yourself

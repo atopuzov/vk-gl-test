@@ -44,8 +44,12 @@ from `eglGetProcAddress`.
 - **Both drivers natively expose only GL 2.1** through Zink here (3.0+ context creation fails), so the app
   sets `MESA_GL_VERSION_OVERRIDE=3.3FC` to get a 3.3 core context. Likely cause (consistent with the
   sources, not verified by experiment): neither driver supports `VK_EXT_transform_feedback`, which Zink
-  needs for GL 3.0. Features that depend on it (e.g. GL transform feedback) should be assumed broken.
-- KosmicKrisp only warns about `VK_EXT_custom_border_color`; `MESA_KK_EXPERIMENTAL=custom_border` advertises it.
+  needs for GL 3.0. The override does not add features. Measured under it: transform feedback fails on both
+  drivers; geometry shaders fail on both (MoltenVK: compile error; KosmicKrisp: compiles but silently draws
+  nothing); tessellation and GLSL 3.30/4.10 draws work. See `docs/OBSERVATIONS.md`.
+- KosmicKrisp only warns about `VK_EXT_custom_border_color`. Mesa's docs say `MESA_KK_EXPERIMENTAL=custom_border`
+  advertises it; in an earlier ad-hoc run with `MESA_KK_EXPERIMENTAL=all` the warning disappeared and native
+  GL stayed 2.1 (not part of `tests/`, so not re-checked since).
 - Every frame is read back from the GPU; this is a demo, not a high-performance path.
 - KosmicKrisp is arm64/macOS 26+ only; there is no x86_64 KosmicKrisp.
 - x86_64 builds were tested under Rosetta on an Apple Silicon Mac only, not on an Intel Mac.
@@ -54,6 +58,11 @@ from `eglGetProcAddress`.
 
 What was measured about GL support on these drivers (transform feedback, geometry/tessellation shaders,
 version caps), and what was only inferred: `docs/OBSERVATIONS.md`. Re-run with `tests/run_probes.sh`.
+
+`tests/` holds the probe programs: `vk_probe.c` (Vulkan extensions and features per driver) and `gl_probe.c`
+(GL context ladder plus transform feedback, geometry, tessellation and GLSL 3.30/4.10 behaviour tests,
+each in its own process). `run_probes.sh` builds them against `deps/prebuilt/<arch>`, runs every variant
+native and with the version override, and regenerates `docs/observations-raw.md`.
 
 ## Isolation
 

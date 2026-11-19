@@ -1,8 +1,10 @@
 // OpenGL 3.3 core feature sweep. Each test renders something small off-screen and checks pixels (or
-// query results). Run one test per process: `gl_sweep list` prints the names, `gl_sweep <name>` runs one.
-// Output: "gl.sweep.<name>=pass|fail|skip (details)". Uses the same glctx library as the app, so it also
-// exercises the production context creation. Needs MESA_GL_VERSION_OVERRIDE on the Metal-backed drivers
-// (they natively stop at GL 2.1, see docs/OBSERVATIONS.md).
+// query results). Run one test per process: `gl_sweep list` prints the names, `gl_sweep [--native] <name>`
+// runs one. Output: "gl.sweep.<name>=pass|fail|skip (details)". Uses the same glctx library as the app, so it
+// also exercises the production context creation. Two backends:
+//   (default)  Mesa Zink over a Metal-backed Vulkan driver, EGL surfaceless context. Needs
+//              MESA_GL_VERSION_OVERRIDE there (they natively stop at GL 2.1, see docs/OBSERVATIONS.md).
+//   --native   Apple's own OpenGL through SDL's GL API (a hidden window), for comparison.
 #include <glad/gl.h>
 
 #include <cmath>
@@ -14,7 +16,10 @@
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
 #include "glctx/gl_context.h"
+#include "glctx/sdl_gl_context.h"
 
 namespace {
 
@@ -36,8 +41,8 @@ std::string fmt(const char *f, ...) {
 }
 
 // ---------- helpers ----------
-GLuint make_shader(GLenum type, const std::string &body) {
-  const std::string src = "#version 330 core\n" + body;
+GLuint make_shader(GLenum type, const std::string &body, const char *version = "330 core") {
+  const std::string src = std::string("#version ") + version + "\n" + body;
   const char *p = src.c_str();
   GLuint s = glCreateShader(type);
   glShaderSource(s, 1, &p, nullptr);
@@ -52,10 +57,10 @@ GLuint make_shader(GLenum type, const std::string &body) {
   return s;
 }
 
-GLuint make_program(const std::string &vs, const std::string &fs) {
+GLuint make_program(const std::string &vs, const std::string &fs, const char *version = "330 core") {
   GLuint p = glCreateProgram();
-  glAttachShader(p, make_shader(GL_VERTEX_SHADER, vs));
-  glAttachShader(p, make_shader(GL_FRAGMENT_SHADER, fs));
+  glAttachShader(p, make_shader(GL_VERTEX_SHADER, vs, version));
+  glAttachShader(p, make_shader(GL_FRAGMENT_SHADER, fs, version));
   glLinkProgram(p);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -194,6 +199,23 @@ GLuint two_quads_vbo() {
   return b;
 }
 const char *VS_POS = "layout(location=0) in vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+
+// Program from an arbitrary list of (stage, source); `before_link` can set up transform feedback varyings.
+GLuint make_program_stages(const std::vector<std::pair<GLenum, std::string>> &stages, const char *version,
+                           const std::function<void(GLuint)> &before_link = nullptr) {
+  GLuint p = glCreateProgram();
+  for (const auto &st : stages) glAttachShader(p, make_shader(st.first, st.second, version));
+  if (before_link) before_link(p);
+  glLinkProgram(p);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[1024];
+    glGetProgramInfoLog(p, sizeof log, nullptr, log);
+    throw std::runtime_error(std::string("program link failed: ") + log);
+  }
+  return p;
+}
 
 // ---------- tests ----------
 using Test = std::function<Result()>;
@@ -1095,7 +1117,8 @@ Result t_timer_query() {
   glEndQuery(GL_TIME_ELAPSED);
   GLuint64 ns = 0;
   glGetQueryObjectui64v(q, GL_QUERY_RESULT, &ns);
-  return {ns > 0, fmt("GL_TIME_ELAPSED around a draw: %llu ns (want > 0), counter bits %d", static_cast<unsigned long long>(ns), bits)};
+  // a tiny draw takes microseconds to a few milliseconds; require a plausible duration (0 < t < 1 s) so a garbage value passes no better than 0
+  return {ns > 0 && ns < 1000000000ull, fmt("GL_TIME_ELAPSED around a draw: %llu ns (want 0 < t < 1 s), counter bits %d", static_cast<unsigned long long>(ns), bits)};
 }
 
 
@@ -1427,16 +1450,95 @@ Result t_limits_3_3() {
       {"MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, 16}, {"MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, 16},
       {"MAX_UNIFORM_BLOCK_SIZE", GL_MAX_UNIFORM_BLOCK_SIZE, 16384}, {"MAX_UNIFORM_BUFFER_BINDINGS", GL_MAX_UNIFORM_BUFFER_BINDINGS, 36},
       {"MAX_VERTEX_UNIFORM_BLOCKS", GL_MAX_VERTEX_UNIFORM_BLOCKS, 12}, {"MAX_FRAGMENT_UNIFORM_BLOCKS", GL_MAX_FRAGMENT_UNIFORM_BLOCKS, 12},
-      {"MAX_VARYING_COMPONENTS", GL_MAX_VARYING_COMPONENTS, 60}, {"MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 48}};
+      {"MAX_VERTEX_OUTPUT_COMPONENTS", GL_MAX_VERTEX_OUTPUT_COMPONENTS, 64}, {"MAX_FRAGMENT_INPUT_COMPONENTS", GL_MAX_FRAGMENT_INPUT_COMPONENTS, 128}, {"MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 48}};
   std::string all, low;
   for (const L &l : limits) {
     GLint v = 0;
+    while (glGetError() != GL_NO_ERROR) {}
     glGetIntegerv(l.e, &v);
+    if (glGetError() != GL_NO_ERROR) { low += fmt(" %s=query rejected", l.name); continue; }
     all += fmt(" %s=%d", l.name, v);
     if (v < l.min) low += fmt(" %s=%d(<%d)", l.name, v, l.min);
   }
   return {low.empty(), low.empty() ? "all GL 3.3 minimum limits met:" + all : "below the GL 3.3 minimum:" + low + " | all:" + all};
 }
+
+// ===== ported from the old gl_probe tests: stages and features that differ between GL stacks =====
+Result t_transform_feedback() {
+  GLuint p = make_program_stages(
+      {{GL_VERTEX_SHADER, "in float x; out float y; void main(){ y = x * 2.0; gl_Position = vec4(0, 0, 0, 1); }\n"},
+       {GL_FRAGMENT_SHADER, "out vec4 c; void main(){ c = vec4(1); }\n"}},
+      "330 core", [](GLuint prog) {
+        const char *varyings[] = {"y"};
+        glTransformFeedbackVaryings(prog, 1, varyings, GL_INTERLEAVED_ATTRIBS);
+      });
+  float input[4] = {1, 2, 3, 4}, zeros[4] = {0};
+  GLuint in, out;
+  glGenBuffers(1, &in);
+  glBindBuffer(GL_ARRAY_BUFFER, in);
+  glBufferData(GL_ARRAY_BUFFER, sizeof input, input, GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glEnableVertexAttribArray(0);
+  glGenBuffers(1, &out);
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, out);
+  glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof zeros, zeros, GL_STATIC_READ);
+  glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, out);
+  glUseProgram(p);
+  glEnable(GL_RASTERIZER_DISCARD);
+  glBeginTransformFeedback(GL_POINTS);
+  glDrawArrays(GL_POINTS, 0, 4);
+  glEndTransformFeedback();
+  glDisable(GL_RASTERIZER_DISCARD);
+  float res[4] = {0};
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, out);
+  glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof res, res);
+  glDisableVertexAttribArray(0);
+  const bool ok = res[0] == 2 && res[1] == 4 && res[2] == 6 && res[3] == 8;
+  return {ok, fmt("transform feedback captured %g,%g,%g,%g, expected 2,4,6,8", res[0], res[1], res[2], res[3])};
+}
+
+Result t_geometry_shader() {
+  make_fbo(64, 64);
+  GLuint p = make_program_stages(
+      {{GL_VERTEX_SHADER, "void main(){ gl_Position = vec4(0, 0, 0, 1); }\n"},
+       {GL_GEOMETRY_SHADER, "layout(points) in; layout(triangle_strip, max_vertices = 3) out;\n"
+                            "void main(){ gl_Position = vec4(-1,-1,0,1); EmitVertex(); gl_Position = vec4(3,-1,0,1); EmitVertex();\n"
+                            "  gl_Position = vec4(-1,3,0,1); EmitVertex(); EndPrimitive(); }\n"},
+       {GL_FRAGMENT_SHADER, "out vec4 c; void main(){ c = vec4(0, 1, 0, 1); }\n"}},
+      "330 core");
+  glUseProgram(p);
+  glDrawArrays(GL_POINTS, 0, 1);
+  Px px = read_px(32, 32);
+  return {is(px, 0, 255, 0), "geometry shader turns a point into a covering triangle, got " + show(px) + ", expected green"};
+}
+
+Result t_tessellation() {
+  make_fbo(64, 64);
+  GLuint p = make_program_stages(
+      {{GL_VERTEX_SHADER, "void main(){ vec2 q[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3)); gl_Position = vec4(q[gl_VertexID], 0, 1); }\n"},
+       {GL_TESS_CONTROL_SHADER, "layout(vertices = 3) out;\n"
+                                "void main(){ gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;\n"
+                                "  if (gl_InvocationID == 0) { gl_TessLevelOuter[0] = 1.0; gl_TessLevelOuter[1] = 1.0; gl_TessLevelOuter[2] = 1.0; gl_TessLevelInner[0] = 1.0; } }\n"},
+       {GL_TESS_EVALUATION_SHADER, "layout(triangles, equal_spacing, cw) in;\n"
+                                   "void main(){ gl_Position = gl_TessCoord.x * gl_in[0].gl_Position + gl_TessCoord.y * gl_in[1].gl_Position + gl_TessCoord.z * gl_in[2].gl_Position; }\n"},
+       {GL_FRAGMENT_SHADER, "out vec4 c; void main(){ c = vec4(0, 1, 0, 1); }\n"}},
+      "400 core");
+  glUseProgram(p);
+  glPatchParameteri(GL_PATCH_VERTICES, 3);
+  glDrawArrays(GL_PATCHES, 0, 3);
+  Px px = read_px(32, 32);
+  return {is(px, 0, 255, 0), "GLSL 4.00 tessellation pipeline, got " + show(px) + ", expected green"};
+}
+
+Result glsl_draw(const char *version, const char *label) {
+  make_fbo(64, 64);
+  GLuint p = make_program(VS_QUAD, FS_COLOR, version);
+  draw_full(p, 0, 1, 0);
+  Px px = read_px(32, 32);
+  return {is(px, 0, 255, 0), std::string(label) + " shaders draw, got " + show(px) + ", expected green"};
+}
+Result t_glsl_330() { return glsl_draw("330 core", "GLSL 3.30"); }
+Result t_glsl_410() { return glsl_draw("410 core", "GLSL 4.10"); }
 
 void register_tests() {
   tests() = {{"tex_mip_manual", t_tex_mip_manual}, {"tex_genmip", t_tex_genmip}, {"tex_srgb", t_tex_srgb},
@@ -1462,14 +1564,21 @@ void register_tests() {
              {"tex_base_level", t_tex_base_level}, {"fbo_array_layer", t_fbo_array_layer}, {"fbo_cube_face", t_fbo_cube_face},
              {"fbo_mip_level", t_fbo_mip_level}, {"fbo_depth_sample", t_fbo_depth_sample}, {"readpixels_depth", t_readpixels_depth}, {"readback_bgra", t_readback_bgra},
              {"float16_target", t_float16_target}, {"int_target", t_int_target}, {"ubo_range", t_ubo_range},
-             {"clear_buffer", t_clear_buffer}, {"line_width", t_line_width}, {"limits_3_3", t_limits_3_3}};
+             {"clear_buffer", t_clear_buffer}, {"line_width", t_line_width}, {"limits_3_3", t_limits_3_3},
+             {"transform_feedback", t_transform_feedback}, {"geometry_shader", t_geometry_shader},
+             {"tessellation", t_tessellation}, {"glsl_330", t_glsl_330}, {"glsl_410", t_glsl_410}};
 }
 
 }  // namespace
 
 int main(int argc, char **argv) {
   register_tests();
-  const std::string mode = argc > 1 ? argv[1] : "list";
+  bool native = false;
+  std::string mode = "list";
+  for (int i = 1; i < argc; i++) {
+    if (!std::strcmp(argv[i], "--native")) native = true;
+    else mode = argv[i];
+  }
   if (mode == "list") {
     for (auto &t : tests()) std::printf("%s\n", t.first.c_str());
     return 0;
@@ -1482,14 +1591,25 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  glctx::Context gl;
+  glctx::Context egl;
+  glctx::SdlContext sdl;
   glctx::Config config;  // OpenGL 3.3 core
   std::string error;
-  if (!gl.create(config, error)) {
-    std::printf("gl.sweep.%s=skip (no GL 3.3 core context: %s)\n", mode.c_str(), error.c_str());
-    return 0;
+  const glctx::Info *info = nullptr;
+  if (native) {
+    if (!SDL_Init(SDL_INIT_VIDEO) || !sdl.create(config, "gl_sweep", 64, 64, SDL_WINDOW_HIDDEN, error)) {
+      std::printf("gl.sweep.%s=skip (no native GL 3.3 core context: %s)\n", mode.c_str(), error.empty() ? SDL_GetError() : error.c_str());
+      return 0;
+    }
+    info = &sdl.info();
+  } else {
+    if (!egl.create(config, error)) {
+      std::printf("gl.sweep.%s=skip (no GL 3.3 core context: %s)\n", mode.c_str(), error.c_str());
+      return 0;
+    }
+    info = &egl.info();
   }
-  std::printf("gl.context=%s | %s\n", gl.info().version.c_str(), gl.info().renderer.c_str());
+  std::printf("gl.context=%s | %s\n", info->version.c_str(), info->renderer.c_str());
   GLuint vao;  // core profile needs a bound VAO even for attribute-less draws
   glGenVertexArrays(1, &vao);
   glBindVertexArray(vao);

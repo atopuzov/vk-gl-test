@@ -1,19 +1,29 @@
 #!/bin/bash
-# Usage: tests/run_probes.sh [variant...]     (default: moltenvk-arm64 kosmickrisp-arm64 moltenvk-x86_64)
-# Builds the probes against deps/prebuilt/<arch>, runs them for each Vulkan-driver variant, and writes
-# the raw results to docs/observations-raw.md. Raw per-run output also goes to build/probes/.
+# Usage: tests/run_probes.sh [variant...]
+#   default: moltenvk-arm64 kosmickrisp-arm64 moltenvk-x86_64 native-arm64 native-x86_64
+# Variants are <stack>-<arch>: moltenvk / kosmickrisp = Mesa Zink on that Vulkan driver; native = Apple's own
+# OpenGL through SDL's GL API (no Vulkan, no Mesa). Builds the probes against deps/prebuilt/<arch>, runs them,
+# and writes the raw results to docs/observations-raw.md. Per-run files also go to build/probes/.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/deps/scripts/env.sh"
-VARIANTS=("$@"); [ ${#VARIANTS[@]} -eq 0 ] && VARIANTS=(moltenvk-arm64 kosmickrisp-arm64 moltenvk-x86_64)
+VARIANTS=("$@"); [ ${#VARIANTS[@]} -eq 0 ] && VARIANTS=(moltenvk-arm64 kosmickrisp-arm64 moltenvk-x86_64 native-arm64 native-x86_64)
 OUT="$ROOT/build/probes"; RAW="$ROOT/docs/observations-raw.md"
 mkdir -p "$OUT" "$ROOT/docs"
-GL_TESTS=(info xfb geometry tess glsl330 glsl410)
 
-# run with a timeout (macOS has no timeout(1)); append "exit=<code|signal>" so crashes are visible
+# run with a timeout (macOS has no timeout(1)); append "probe.exit=..." so crashes are visible
 run() { /usr/bin/perl -e 'alarm shift; exec @ARGV' 90 "$@" 2>&1; local rc=$?
         [ $rc -eq 142 ] && echo "probe.exit=timeout"; [ $rc -gt 128 ] && [ $rc -ne 142 ] && echo "probe.exit=killed by signal $((rc-128))"
         [ $rc -ne 0 ] && [ $rc -le 128 ] && echo "probe.exit=$rc"; return 0; }
+
+# the sweep: one process per test; prints "gl.sweep.*" and "probe.*" lines
+run_sweep() { # <sweep binary> <extra arg or ''>...
+  local bin="$1"; shift
+  for t in $("$bin" list); do
+    run ${pre[@]+"${pre[@]}"} "$bin" "$@" "$t" | grep -E '^(gl\.sweep|probe\.)'
+  done
+}
+sweep_context() { run ${pre[@]+"${pre[@]}"} "$1" "${@:2}" fence_sync | grep '^gl.context' | head -1; }
 
 {
   echo "# Raw probe output"
@@ -29,19 +39,35 @@ run() { /usr/bin/perl -e 'alarm shift; exec @ARGV' 90 "$@" 2>&1; local rc=$?
 
 for v in "${VARIANTS[@]}"; do
   arch="${v##*-}"; drv="${v%-*}"; P="$ROOT/deps/prebuilt/$arch"; D="$OUT/$v"; mkdir -p "$D"
+  icd=""
   case "$drv" in
     moltenvk) icd="$P/etc/vulkan/icd.d/MoltenVK_icd.json";;
     kosmickrisp) icd="$(ls "$P"/etc/vulkan/icd.d/*kosmickrisp*.json)";;
-    *) echo "unknown driver $drv" >&2; exit 2;;
+    native) ;;
+    *) echo "unknown variant $v" >&2; exit 2;;
   esac
   pre=(); [ "$arch" != "$(uname -m)" ] && pre=(arch -"$arch")
-  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$P/include" "$ROOT/tests/vk_probe.c" -L"$P/lib" -lvulkan -Wl,-rpath,"$P/lib" -o "$D/vk_probe" || exit 1
-  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$P/include" "$ROOT/tests/gl_probe.c" -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_probe" || exit 1
-  # the feature sweep is C++ and uses the production glctx library + GLAD
-  cc -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$ROOT/third_party/glad/include" -c "$ROOT/third_party/glad/src/gl.c" -o "$D/glad.o" || exit 1
-  c++ -std=c++17 -arch "$arch" -mmacosx-version-min=13.0 -O1 -w -I"$ROOT/app" -I"$ROOT/third_party/glad/include" -I"$P/include" \
-    "$ROOT/tests/gl_sweep.cpp" "$ROOT/app/glctx/gl_context.cpp" "$ROOT/app/glctx/runtime_env.cpp" "$D/glad.o" \
-    -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_sweep" || exit 1
+  CFLAGS=(-arch "$arch" -mmacosx-version-min=13.0 -O1 -w)
+  cc "${CFLAGS[@]}" -I"$ROOT/third_party/glad/include" -c "$ROOT/third_party/glad/src/gl.c" -o "$D/glad.o" || exit 1
+  # the feature sweep is C++ and uses the production glctx libraries (EGL/Zink and SDL/native) + GLAD
+  c++ -std=c++17 "${CFLAGS[@]}" -I"$ROOT/app" -I"$ROOT/third_party/glad/include" -I"$P/include" \
+    "$ROOT/tests/gl_sweep.cpp" "$ROOT/app/glctx/gl_context.cpp" "$ROOT/app/glctx/runtime_env.cpp" \
+    "$ROOT/app/glctx/sdl_gl_context.cpp" "$D/glad.o" \
+    -L"$P/lib" -lEGL -lSDL3 -Wl,-rpath,"$P/lib" -o "$D/gl_sweep" || exit 1
+
+  if [ "$drv" = native ]; then
+    # Apple's OpenGL: no Vulkan probe, no version override, no Mesa variables
+    unset VK_DRIVER_FILES MESA_LOADER_DRIVER_OVERRIDE MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE MVK_CONFIG_LOG_LEVEL
+    { echo "## $v"; echo
+      echo "### OpenGL 3.3 core feature sweep on Apple's native OpenGL (SDL GL, hidden window; one process per test)"; echo; echo '```'
+      run_sweep "$D/gl_sweep" --native
+      echo; echo "context: $(sweep_context "$D/gl_sweep" --native)"; echo '```'; } > "$D/part-sweep.md"
+    cat "$D/part-sweep.md" >> "$RAW"; echo >> "$RAW"
+    continue
+  fi
+
+  cc "${CFLAGS[@]}" -I"$P/include" "$ROOT/tests/vk_probe.c" -L"$P/lib" -lvulkan -Wl,-rpath,"$P/lib" -o "$D/vk_probe" || exit 1
+  cc "${CFLAGS[@]}" -I"$P/include" "$ROOT/tests/gl_probe.c" -L"$P/lib" -lEGL -Wl,-rpath,"$P/lib" -o "$D/gl_probe" || exit 1
 
   export VK_DRIVER_FILES="$icd" MESA_LOADER_DRIVER_OVERRIDE=zink MVK_CONFIG_LOG_LEVEL=1
   unset MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE
@@ -55,15 +81,15 @@ for v in "${VARIANTS[@]}"; do
     { echo; echo "### $title"; echo
       echo "Context ladder (highest first; first \`ok\` is the context the tests use):"; echo '```'
       run ${pre[@]+"${pre[@]}"} "$D/gl_probe" ladder | grep -E '^(gl\.ctx|gl\.error|probe\.)'; echo '```'
-      for t in "${GL_TESTS[@]}"; do echo; echo "Test \`$t\`:"; echo '```'
-        run ${pre[@]+"${pre[@]}"} "$D/gl_probe" "$t" | grep -v -E '^(gl\.ctx)'; echo '```'; done; } > "$D/part-gl-$mode.md"
+      echo; echo "Info of the best context:"; echo '```'
+      run ${pre[@]+"${pre[@]}"} "$D/gl_probe" info | grep -v -E '^(gl\.ctx)'; echo '```'; } > "$D/part-gl-$mode.md"
     cat "$D/part-gl-$mode.md" >> "$RAW"
     if [ $mode = override ]; then
       { echo; echo "### OpenGL 3.3 core feature sweep (same override; one process per test)"; echo; echo '```'
-        for t in $("$D/gl_sweep" list); do run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" "$t" | grep -E '^(gl\.sweep|gl\.context|probe\.)' | grep -v '^gl.context' ; done
+        run_sweep "$D/gl_sweep"
         if [ "$drv" = kosmickrisp ]; then echo; echo "with MESA_KK_EXPERIMENTAL=custom_border (advertises VK_EXT_custom_border_color):"
           MESA_KK_EXPERIMENTAL=custom_border run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" border_clamp | grep -E '^(gl\.sweep|probe\.)'; fi
-        echo; echo "context: $(run ${pre[@]+"${pre[@]}"} "$D/gl_sweep" fence_sync | grep '^gl.context' | head -1)"; echo '```'; } > "$D/part-sweep.md"
+        echo; echo "context: $(sweep_context "$D/gl_sweep")"; echo '```'; } > "$D/part-sweep.md"
       cat "$D/part-sweep.md" >> "$RAW"
     fi
   done

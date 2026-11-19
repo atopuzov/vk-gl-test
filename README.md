@@ -31,6 +31,8 @@ relative to the executable, unless you set those variables.
 
 ## How it works (and why it looks like this)
 
+Full pipeline, library roles and diagrams: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). In short:
+
 Mesa has no Cocoa window-system path for GL, and SDL's Cocoa backend creates contexts through Apple's own
 OpenGL. So the app creates a **surfaceless Mesa EGL** context (desktop GL 3.3 core), renders into an FBO,
 reads the pixels back, and presents them through an SDL texture. There is no `libGL`; GL entry points come

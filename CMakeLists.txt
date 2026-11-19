@@ -50,13 +50,19 @@ get_filename_component(ICD_NAME "${ICD_FILE}" NAME)
 # Zink on both Metal-backed drivers natively exposes only GL 2.1 (observed; see README), so request 3.3 core.
 set(APP_GL_VERSION_OVERRIDE "3.3FC")
 
+# OpenGL context creation + GL function loading (no SDL dependency); see docs/ARCHITECTURE.md.
+add_library(glctx STATIC app/glctx/gl_context.cpp app/glctx/runtime_env.cpp third_party/glad/src/gl.c)
+set_target_properties(glctx PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(glctx PUBLIC third_party/glad/include app)
+target_include_directories(glctx SYSTEM PRIVATE "${DEPS_PREFIX}/include")   # EGL headers from Mesa
+target_link_libraries(glctx PUBLIC "${MESA_EGL}")
+
 add_executable(app app/main.cpp)
 set_target_properties(app PROPERTIES
   OUTPUT_NAME "vk-gl-test-${APP_VULKAN_DRIVER}"
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
   BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "@executable_path/lib")
-target_include_directories(app SYSTEM PRIVATE "${DEPS_PREFIX}/include")
-target_link_libraries(app PRIVATE SDL3::SDL3 "${MESA_EGL}")
+target_link_libraries(app PRIVATE glctx SDL3::SDL3)
 target_compile_definitions(app PRIVATE
   APP_VK_ICD_JSON="${ICD_NAME}" APP_VARIANT="${APP_VULKAN_DRIVER}-${APP_ARCH}")
 if(APP_GL_VERSION_OVERRIDE)

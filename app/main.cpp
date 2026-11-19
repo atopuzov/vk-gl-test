@@ -1,10 +1,11 @@
 // Rotating lit cube rendered with modern OpenGL (3.3 core) through Mesa Zink on a Metal-backed
 // Vulkan driver. Mesa has no Cocoa window-system path, so GL renders into an FBO on a surfaceless
-// EGL context and the pixels are presented through an SDL texture.
+// EGL context (see glctx/) and the pixels are presented through an SDL texture.
 #include <SDL3/SDL.h>
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <GL/glcorearb.h>
+#include <glad/gl.h>
+
+#include "glctx/gl_context.h"
+#include "glctx/runtime_env.h"
 
 #include <cmath>
 #include <cstdio>
@@ -19,67 +20,6 @@
 #ifndef APP_VARIANT
 #define APP_VARIANT "unknown"
 #endif
-
-// ---- GL entry points (resolved through eglGetProcAddress; there is no libGL) ----
-#define GL_FUNCS(X)                                                                                \
-  X(PFNGLGETSTRINGPROC, glGetString)                                                               \
-  X(PFNGLGETERRORPROC, glGetError)                                                                 \
-  X(PFNGLFRONTFACEPROC, glFrontFace)                                                               \
-  X(PFNGLCULLFACEPROC, glCullFace)                                                                 \
-  X(PFNGLENABLEPROC, glEnable)                                                                     \
-  X(PFNGLVIEWPORTPROC, glViewport)                                                                 \
-  X(PFNGLCLEARCOLORPROC, glClearColor)                                                             \
-  X(PFNGLCLEARPROC, glClear)                                                                       \
-  X(PFNGLREADPIXELSPROC, glReadPixels)                                                             \
-  X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)                                                   \
-  X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                                                   \
-  X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)                                             \
-  X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers)                                                 \
-  X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer)                                                 \
-  X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers)                                           \
-  X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage)                                           \
-  X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer)                                   \
-  X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus)                                     \
-  X(PFNGLCREATESHADERPROC, glCreateShader)                                                         \
-  X(PFNGLSHADERSOURCEPROC, glShaderSource)                                                         \
-  X(PFNGLCOMPILESHADERPROC, glCompileShader)                                                       \
-  X(PFNGLGETSHADERIVPROC, glGetShaderiv)                                                           \
-  X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog)                                                 \
-  X(PFNGLCREATEPROGRAMPROC, glCreateProgram)                                                       \
-  X(PFNGLATTACHSHADERPROC, glAttachShader)                                                         \
-  X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                                           \
-  X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                                                         \
-  X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog)                                               \
-  X(PFNGLDELETESHADERPROC, glDeleteShader)                                                         \
-  X(PFNGLUSEPROGRAMPROC, glUseProgram)                                                             \
-  X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                                             \
-  X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                                                 \
-  X(PFNGLUNIFORM3FPROC, glUniform3f)                                                               \
-  X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                                                   \
-  X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                                                   \
-  X(PFNGLGENBUFFERSPROC, glGenBuffers)                                                             \
-  X(PFNGLBINDBUFFERPROC, glBindBuffer)                                                             \
-  X(PFNGLBUFFERDATAPROC, glBufferData)                                                             \
-  X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)                                           \
-  X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)                                   \
-  X(PFNGLDRAWELEMENTSPROC, glDrawElements)
-
-#define DECLARE(T, n) static T n = nullptr;
-GL_FUNCS(DECLARE)
-#undef DECLARE
-
-static bool load_gl() {
-  bool ok = true;
-#define LOADFN(T, n)                                                                               \
-  n = reinterpret_cast<T>(eglGetProcAddress(#n));                                                  \
-  if (!n) {                                                                                        \
-    std::fprintf(stderr, "missing GL function: %s\n", #n);                                         \
-    ok = false;                                                                                    \
-  }
-  GL_FUNCS(LOADFN)
-#undef LOADFN
-  return ok;
-}
 
 // ---- tiny column-major 4x4 matrix helpers ----
 struct Mat4 {
@@ -226,55 +166,6 @@ static void make_target(Target &t, int w, int h) {
   }
 }
 
-// ---- environment: select Mesa driver and Vulkan ICD relative to the executable ----
-static void setup_environment() {
-  const char *base = SDL_GetBasePath();
-  setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 0);
-  if (base) {
-    std::string icd = std::string(base) + "etc/vulkan/icd.d/" + APP_VK_ICD_JSON;
-    setenv("VK_DRIVER_FILES", icd.c_str(), 0);
-  }
-#ifdef APP_GL_VERSION_OVERRIDE
-  setenv("MESA_GL_VERSION_OVERRIDE", APP_GL_VERSION_OVERRIDE, 0);
-  setenv("MESA_GLSL_VERSION_OVERRIDE", "330", 0);
-#endif
-#ifdef APP_QUIET_VULKAN_DRIVER
-  setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
-#endif
-}
-
-static EGLContext create_context(EGLDisplay &dpy) {
-  auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
-      eglGetProcAddress("eglGetPlatformDisplayEXT"));
-  dpy = getPlatformDisplay ? getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, nullptr, nullptr)
-                           : EGL_NO_DISPLAY;
-  if (dpy == EGL_NO_DISPLAY) {
-    std::fprintf(stderr, "no surfaceless EGL display (0x%x)\n", eglGetError());
-    return EGL_NO_CONTEXT;
-  }
-  EGLint maj, min;
-  if (!eglInitialize(dpy, &maj, &min)) {
-    std::fprintf(stderr, "eglInitialize failed (0x%x)\n", eglGetError());
-    return EGL_NO_CONTEXT;
-  }
-  eglBindAPI(EGL_OPENGL_API);
-  const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
-                            EGL_NONE};
-  EGLConfig cfg;
-  EGLint n = 0;
-  if (!eglChooseConfig(dpy, cfgAttr, &cfg, 1, &n) || n < 1) {
-    std::fprintf(stderr, "no EGL config (0x%x)\n", eglGetError());
-    return EGL_NO_CONTEXT;
-  }
-  const EGLint ctxAttr[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-                            EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                            EGL_NONE};
-  EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctxAttr);
-  if (ctx == EGL_NO_CONTEXT)
-    std::fprintf(stderr, "could not create a GL 3.3 core context (0x%x)\n", eglGetError());
-  return ctx;
-}
-
 int main(int argc, char **argv) {
   int maxFrames = -1;
   const char *screenshot = nullptr;
@@ -297,22 +188,31 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
     return 1;
   }
-  setup_environment();
 
-  EGLDisplay dpy = EGL_NO_DISPLAY;
-  EGLContext ctx = create_context(dpy);
-  if (ctx == EGL_NO_CONTEXT) return 1;
-  if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
-    std::fprintf(stderr, "eglMakeCurrent failed (0x%x)\n", eglGetError());
+  glctx::EnvConfig env;
+  if (const char *base = SDL_GetBasePath()) env.base_dir = base;
+  env.icd_manifest = APP_VK_ICD_JSON;
+#ifdef APP_GL_VERSION_OVERRIDE
+  env.gl_version_override = APP_GL_VERSION_OVERRIDE;
+  env.glsl_version_override = "330";
+#endif
+#ifdef APP_QUIET_VULKAN_DRIVER
+  env.quiet_vulkan_driver = true;
+#endif
+  glctx::configure_environment(env);
+
+  glctx::Context gl;
+  glctx::Config gl_config;  // OpenGL 3.3 core
+  std::string gl_error;
+  if (!gl.create(gl_config, gl_error)) {
+    std::fprintf(stderr, "OpenGL context creation failed: %s\n", gl_error.c_str());
     return 1;
   }
-  if (!load_gl()) return 1;
-
-  const char *renderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+  const glctx::Info &info = gl.info();
   std::printf("variant     : %s\nGL_VENDOR   : %s\nGL_RENDERER : %s\nGL_VERSION  : %s\nGLSL        : %s\n",
-              APP_VARIANT, glGetString(GL_VENDOR), renderer, glGetString(GL_VERSION),
-              glGetString(GL_SHADING_LANGUAGE_VERSION));
-  if (!renderer || !std::strstr(renderer, "zink")) {
+              APP_VARIANT, info.vendor.c_str(), info.renderer.c_str(), info.version.c_str(),
+              info.glsl.c_str());
+  if (!gl.is_zink()) {
     std::fprintf(stderr, "error: GL is not provided by Zink\n");
     return 1;
   }
@@ -458,7 +358,7 @@ int main(int argc, char **argv) {
   }
 
   std::printf("rendered %d frame(s)\n", frame);
-  eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  gl.destroy();
   SDL_DestroyRenderer(renderer2d);
   SDL_DestroyWindow(window);
   SDL_Quit();

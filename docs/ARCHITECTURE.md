@@ -4,7 +4,7 @@ The app calls ordinary desktop OpenGL 3.3 core. There is no Apple OpenGL and no 
 **Zink** turns GL into Vulkan, a Metal-backed Vulkan driver (**MoltenVK** or **KosmicKrisp**) turns Vulkan
 into Metal, and **SDL3** only provides the window and shows the finished image.
 
-Facts below are from `app/main.cpp`, the build scripts, and runtime checks on the test machine (Apple M4
+Facts below are from `app/main.cpp`, `app/glctx/`, the build scripts, and runtime checks on the test machine (Apple M4
 Pro, macOS 27.0.1): the list of loaded libraries was taken with `DYLD_PRINT_LIBRARIES`, and SDL's renderer
 and video driver (`metal`, `cocoa`) with a small throwaway program. Diagrams are Mermaid (GitHub renders
 them); they were not render-checked locally because no Mermaid renderer was installed here.
@@ -112,8 +112,8 @@ Why this shape:
 - Mesa has no Cocoa window-system path for GL. The only platforms that exist here are X11 (needs XQuartz) and
   **surfaceless**, so GL draws into an FBO and the image is shown some other way (SDL).
 - `libEGL` and `libgallium` export no `gl*` symbols (checked with `nm -gU`), and no `libGL` is built, so the
-  functions cannot be linked normally. `eglGetProcAddress` is the only way to reach them. The app declares its
-  function table with the `PFNGL...PROC` types from `GL/glcorearb.h` (`GL_FUNCS` in `app/main.cpp`).
+  functions cannot be linked normally. `eglGetProcAddress` is the only way to reach them. The GLAD loader
+  (`third_party/glad`) turns that into ordinary `glDrawElements(...)`-style calls; see section 5.
 
 ## 4. Startup and driver selection
 
@@ -126,9 +126,9 @@ sequenceDiagram
     participant Ldr as libvulkan loader
     participant Drv as Vulkan driver
 
-    App->>Env: SDL_Init, then setup_environment
+    App->>Env: SDL_Init, then glctx configure_environment
     Note over Env: MESA_LOADER_DRIVER_OVERRIDE=zink<br/>VK_DRIVER_FILES=exe dir/etc/vulkan/icd.d/ICD.json<br/>MESA_GL_VERSION_OVERRIDE=3.3FC<br/>MESA_GLSL_VERSION_OVERRIDE=330<br/>variables only set if not already set
-    App->>EGL: eglInitialize on the surfaceless display
+    App->>EGL: glctx Context create: eglInitialize on the surfaceless display
     EGL->>Gal: create DRI screen for Zink
     Note over EGL,Gal: Local Mesa patch: with no DRM device, fall back to Zink on the real GPU
     Gal->>Ldr: dlopen @rpath/libvulkan.1.dylib
@@ -136,7 +136,7 @@ sequenceDiagram
     Ldr->>Drv: load library_path from the ICD json<br/>../../../lib/driver.dylib
     Gal->>Drv: create instance, pick the GPU
     App->>EGL: eglCreateContext 3.3 core, eglMakeCurrent
-    App->>App: eglGetProcAddress for GL entry points
+    App->>App: gladLoadGL with eglGetProcAddress loads the GL functions
     App->>App: create SDL window and renderer, start the frame loop
 ```
 
@@ -155,7 +155,78 @@ Details that make this work:
 - **Local patches** the stack depends on: Mesa (surfaceless EGL without DRM, all variants) and MoltenVK
   (`nullDescriptor`, MoltenVK variant). See `../deps/patches/README.md`.
 
-## 5. Bundle layout (what `build/<variant>/` contains)
+## 5. Context creation, profiles and function loading (`app/glctx`)
+
+Everything SDL would normally do for OpenGL (`SDL_GL_SetAttribute`, `SDL_GL_CreateContext`,
+`SDL_GL_GetProcAddress`) is done by a small static library, `glctx`, which does not depend on SDL:
+
+| File | What it does |
+|---|---|
+| `app/glctx/runtime_env.h/.cpp` | `configure_environment(EnvConfig)`: sets `MESA_LOADER_DRIVER_OVERRIDE=zink`, `VK_DRIVER_FILES`, the optional GL/GLSL version overrides and the MoltenVK log level. Never overwrites a variable the user already set. Must run before the context is created. |
+| `app/glctx/gl_context.h/.cpp` | `Context::create(Config, error)`: surfaceless EGL display, `eglBindAPI(EGL_OPENGL_API)`, config, context with the requested version/profile, `eglMakeCurrent`, then `gladLoadGL`. `info()` returns vendor, renderer, version and GLSL strings; `is_zink()` checks the renderer. EGL types stay inside the `.cpp`. |
+| `third_party/glad/` | The GLAD2 loader, generated for OpenGL 4.1 core + `GL_KHR_debug` by `deps/scripts/gen_glad.sh` and committed (see `third_party/README.md`). |
+
+```mermaid
+flowchart TD
+    a["configure_environment<br/>Zink, ICD json, version override"] --> b["eglGetPlatformDisplayEXT<br/>EGL_PLATFORM_SURFACELESS_MESA"]
+    b --> c["eglInitialize"]
+    c --> d["eglBindAPI EGL_OPENGL_API"]
+    d --> e["eglChooseConfig<br/>pbuffer bit, OpenGL bit"]
+    e --> f["eglCreateContext<br/>major, minor, profile mask, debug"]
+    f --> g["eglMakeCurrent<br/>no surface"]
+    g --> h["gladLoadGL with eglGetProcAddress"]
+    h --> i["read GL_VENDOR, GL_RENDERER, GL_VERSION<br/>check for zink"]
+    i --> j["app renders into its own FBO"]
+```
+
+Usage (from `app/main.cpp`):
+
+```cpp
+glctx::configure_environment(env);      // before anything touches Mesa or Vulkan
+glctx::Context gl;
+glctx::Config config;                   // defaults: OpenGL 3.3, core profile, no debug
+std::string error;
+if (!gl.create(config, error)) { /* report error */ }
+// from here on, plain gl* calls work (glad.h), on this thread
+```
+
+### Setting version and profile (the SDL attributes, mapped)
+
+| With SDL's GL API | Here |
+|---|---|
+| `SDL_GL_CONTEXT_MAJOR_VERSION` / `MINOR_VERSION` | `Config::major` / `Config::minor` (EGL `EGL_CONTEXT_MAJOR/MINOR_VERSION`) |
+| `SDL_GL_CONTEXT_PROFILE_MASK` (core/compat) | `Config::core_profile` (EGL `EGL_CONTEXT_OPENGL_PROFILE_MASK`; only used for 3.0+) |
+| `SDL_GL_CONTEXT_FLAGS` debug | `Config::debug` (EGL `EGL_CONTEXT_OPENGL_DEBUG`). Only the flag is requested; no debug callback is installed yet. |
+| `SDL_GL_RED_SIZE`, `DEPTH_SIZE`, ... | Not applicable: there is no window framebuffer. The app picks formats on its FBO (`GL_RGBA8` colour, `GL_DEPTH_COMPONENT24`). |
+| `SDL_GL_MULTISAMPLEBUFFERS` / `SAMPLES` | Not implemented. Would be a multisampled renderbuffer plus a resolve blit. |
+| `SDL_GL_FRAMEBUFFER_SRGB_CAPABLE` | Not implemented. Would be an sRGB FBO format. |
+| `SDL_GL_SetSwapInterval` (vsync) | Not applicable to GL. Vsync is a property of SDL's 2D renderer; not set by the app yet. |
+| `SDL_GL_SwapWindow` | Not applicable. A frame ends with `glReadPixels` and `SDL_RenderPresent` (section 2). |
+| `SDL_GL_GetProcAddress` | `gladLoadGL(eglGetProcAddress)` |
+| `SDL_GL_MakeCurrent` (per thread) | `eglMakeCurrent`; `Context::create` makes the context current on the calling thread. The app calls GL only from its main thread. |
+
+The requested version is a **request that Mesa may refuse**: natively Zink only offers 2.1 here, and the app
+gets 3.3 core only because the environment sets `MESA_GL_VERSION_OVERRIDE=3.3FC`. See `OBSERVATIONS.md`.
+
+### Why a loader (GLAD), and what it does here
+
+Without libGL there is nothing to link GL functions from, so something must call `eglGetProcAddress` for
+each one. The first version of the app had a hand-written table of about 40 functions; GLAD replaces it with
+generated code for the whole OpenGL 4.1 core API.
+- `gladLoadGL(loadfunc)` accepts any function-pointer resolver, so `eglGetProcAddress` plugs in directly.
+- It loads functions **only up to the version the context reports** (checked in the generated
+  `third_party/glad/src/gl.c`: each version's loader returns early if that version flag is off). With
+  `MESA_GL_VERSION_OVERRIDE=3.3FC` only GL 3.3 and lower are loaded. The `GLAD_GL_VERSION_x_y` and
+  `GLAD_GL_<extension>` flags tell you what was resolved. Resolved does not mean working: the override can
+  report a version whose features the driver lacks (see `OBSERVATIONS.md`).
+- GLEW was not considered a fit: it is built around linking a system `libGL`, and I did not verify an EGL
+  mode on macOS.
+- To change the API level or add extensions, edit `deps/scripts/gen_glad.sh`, re-run it, and commit the
+  output. Output is reproducible (byte-identical on re-generation, from the specs bundled with the pinned
+  glad2 release).
+- `tests/gl_probe.c` deliberately keeps its own tiny hand-written loader so the probes stay dependency-free.
+
+## 6. Bundle layout (what `build/<variant>/` contains)
 
 ```text
 vk-gl-test-<variant>            executable, rpath @executable_path/lib

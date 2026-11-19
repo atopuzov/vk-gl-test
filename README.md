@@ -31,7 +31,8 @@ relative to the executable, unless you set those variables.
 
 ## How it works (and why it looks like this)
 
-Full pipeline, library roles and diagrams: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). In short:
+Full pipeline, library roles and diagrams: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). GL context creation and
+function loading live in `app/glctx/` (EGL + [GLAD](third_party/README.md)), not in SDL. In short:
 
 Mesa has no Cocoa window-system path for GL, and SDL's Cocoa backend creates contexts through Apple's own
 OpenGL. So the app creates a **surfaceless Mesa EGL** context (desktop GL 3.3 core), renders into an FBO,
@@ -89,6 +90,7 @@ deps/scripts/build_mesa.sh x86_64          # Zink + EGL, cross-compiled (deps/cr
 KOSMICKRISP=1 deps/scripts/build_mesa.sh arm64   # Zink + EGL + KosmicKrisp; first builds the host LLVM toolchain (long)
 ```
 
-Versions and commits: `deps/versions.env`. Local patches (applied automatically): `deps/patches/`.
+`deps/scripts/gen_glad.sh` regenerates the committed GLAD loader in `third_party/glad` (only needed to change the GL
+version or extensions). Versions and commits: `deps/versions.env`. Local patches (applied automatically): `deps/patches/`.
 Sources and intermediates go to `deps/work/` (git-ignored). Spike used while bringing this up:
 `spike/egl_gl_test.c` (EGL + Zink context, FBO clear, pixel readback).

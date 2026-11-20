@@ -30,7 +30,7 @@ cmake --build --preset moltenvk-arm64
 build/moltenvk-arm64/vk-gl-test-moltenvk                # Esc quits (native: build/native-arm64/vk-gl-test-native)
 ```
 
-Options: `--frames N` (exit after N frames, with a deterministic animation and a non-high-DPI 960x600 window,
+Options: `--lifecycle` (scripted resize/minimise/fullscreen self-test on a visible window; `tests/run_lifecycle.sh`), `--frames N` (exit after N frames, with a deterministic animation and a non-high-DPI 960x600 window,
 so screenshots are the same on any display), `--screenshot out.bmp` (with `--frames`), `--hidden`, `--no-cull`. Build target `verify-isolated` checks the assembled runtime.
 Only CMake, Ninja and Xcode are needed to build the app.
 

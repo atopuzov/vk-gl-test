@@ -272,6 +272,31 @@ finishing and are not GPU times.
 **Not measured:** GPU timestamps; texture upload bandwidth; multi-frame pipelining (the read-back forces a
 sync every frame); power or memory use; Intel/AMD GPUs; a visible full-screen window under load.
 
+## Window lifecycle (observed)
+`vk-gl-test-* --lifecycle` (run by `tests/run_lifecycle.sh`, raw output in `lifecycle-raw.md`) drives the real app
+through nine steps on a visible window: initial, resize to 640x400, 1280x800 and 960x600, minimise, restore,
+fullscreen on, fullscreen off, resize to 800x500. After each step it waits (0.4 to 3 s), then checks that the
+render target equals the window's pixel size, that the pixel size equals points times display density, and that
+the cube is drawn (covers at least 1% of the image) and centred (within 5% of the middle). On the Zink variants
+the target is the FBO and the SDL texture; on native it is the window's own framebuffer.
+
+**Result: all nine steps pass on all five variants** (45 step checks; `lifecycle.result=ok` for each variant). My
+hypothesis that the Zink path would keep a stale FBO or texture after a resize was **wrong**: the app already
+recreates both whenever `SDL_GetWindowSizeInPixels` changes. As a check that the test can fail, I disabled that
+recreation in a temporary build; the test then reported `FAIL ... render target does not match the window pixel size`
+at the first resize (that build was not kept).
+
+Things to know:
+- **The app keeps rendering while minimised.** SDL still reports a valid pixel size, so every frame is drawn and,
+  on the Zink variants, read back. Not a correctness problem, but wasted work; I did not change it.
+- **Fullscreen** (`SDL_SetWindowFullscreen`) produced a 1920x1080 target on the display used for the run, and
+  returning to windowed restored 960x600, on both Zink and native.
+- **Not tested:** a display-scale change (1x to 2x, or moving the window between displays): the machine had a
+  1x display during these runs, so the density was 1.0 in every step; high-DPI behaviour is therefore only
+  covered by `SDL_GetWindowSizeInPixels` being used, not by a run. Also not tested: interactive resizing by
+  dragging the window edge (events arrive differently from a scripted `SDL_SetWindowSize`), multiple displays,
+  Mission Control or Space switches, and Ventura.
+
 ## Build note: minimum macOS version
 Everything is built with a minimum of **macOS 13.0 (Ventura)**, except the KosmicKrisp driver library
 (`libvulkan_kosmickrisp.dylib`), which stays at 14.0 because KosmicKrisp needs macOS 26 at runtime anyway. This
@@ -319,4 +344,4 @@ compare with `observations-raw.md`.
 - `MESA_KK_EXPERIMENTAL`: only one ad-hoc run exists (with `all`: the Zink `custom_border_color` warning
   disappeared and native GL stayed 2.1). It is not part of `tests/`, so it has not been repeated or checked
   against the behaviour tests.
-- Anything beyond the sweep, smoke tests and benchmark above (no conformance suite, no soak testing).
+- Anything beyond the sweep, smoke tests, benchmark and scripted window-lifecycle run above (no conformance suite, no soak testing).

@@ -13,6 +13,7 @@
 #include "glctx/runtime_env.h"
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -178,18 +179,19 @@ int main(int argc, char **argv) {
   int maxFrames = -1;
   const char *screenshot = nullptr;
   bool hidden = false;
-  bool noCull = false, frontCw = false, cullFront = false;
+  bool noCull = false, frontCw = false, cullFront = false, lifecycle = false;
   // With --frames (deterministic test mode) the window is not high-DPI, so screenshots have the same size
   // (960x600) on every display and can be compared byte for byte.
   for (int i = 1; i < argc; i++) {
     if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) maxFrames = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
     else if (!std::strcmp(argv[i], "--hidden")) hidden = true;
+    else if (!std::strcmp(argv[i], "--lifecycle")) lifecycle = true;
     else if (!std::strcmp(argv[i], "--no-cull")) noCull = true;
     else if (!std::strcmp(argv[i], "--front-cw")) frontCw = true;
     else if (!std::strcmp(argv[i], "--cull-front")) cullFront = true;
     else {
-      std::fprintf(stderr, "usage: %s [--frames N] [--screenshot out.bmp] [--hidden] [--no-cull]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s [--frames N] [--screenshot out.bmp] [--hidden] [--no-cull] [--lifecycle]\n", argv[0]);
       return 2;
     }
   }
@@ -313,6 +315,70 @@ int main(int argc, char **argv) {
   SDL_Texture *tex = nullptr;
 #endif
   std::vector<unsigned char> pixels;
+  // --lifecycle: a scripted window-lifecycle test (resize, minimise/restore, fullscreen). After each step the
+  // app waits, then checks that the render target follows the window's pixel size and that the cube is drawn
+  // and centred, and prints "lifecycle.<n>.<step>=ok|FAIL (...)". Needs a visible window.
+  struct LcStep { const char *name; int kind; int w, h; Uint64 wait_ms; };
+  const LcStep lc_steps[] = {{"initial", 0, 0, 0, 400},       {"resize_640x400", 1, 640, 400, 500},
+                             {"resize_1280x800", 1, 1280, 800, 500}, {"resize_960x600", 1, 960, 600, 500},
+                             {"minimize", 2, 0, 0, 1000},       {"restore", 3, 0, 0, 1000},
+                             {"fullscreen_on", 4, 0, 0, 3000},  {"fullscreen_off", 5, 0, 0, 3000},
+                             {"resize_800x500", 1, 800, 500, 500}};
+  const int lc_count = static_cast<int>(sizeof lc_steps / sizeof *lc_steps);
+  int lc_index = 0, lc_frames = 0, lc_failures = 0;
+  bool lc_applied = false;
+  Uint64 lc_start = 0;
+  const Uint64 lc_deadline = SDL_GetTicks() + 90000;
+  auto lc_report = [&](bool rendered, int w, int h, const std::vector<unsigned char> &px, int target_w, int target_h) {
+    const LcStep &st = lc_steps[lc_index];
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window, &ww, &wh);
+    const float density = SDL_GetWindowPixelDensity(window);
+    const bool minimised = (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
+    const bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    std::string problems;
+    char detail[256];
+    if (st.kind == 2) {  // minimised: nothing to draw; only the state is checked
+      if (!minimised) problems += " window did not minimise;";
+      std::snprintf(detail, sizeof detail, "minimised=%d, rendering %s (window %dx%d points, pixels %dx%d)", minimised ? 1 : 0,
+                    rendered ? "continued" : "paused", ww, wh, w, h);
+    } else {
+      if (!rendered) problems += " nothing rendered;";
+      if (st.kind == 1 && !fullscreen && (ww != st.w || wh != st.h)) problems += " window size is not the requested size;";
+      if (st.kind == 4 && !fullscreen) problems += " not fullscreen;";
+      if (st.kind == 5 && fullscreen) problems += " still fullscreen;";
+      if (rendered && (target_w != w || target_h != h)) problems += " render target does not match the window pixel size;";
+      if (rendered && std::abs(static_cast<float>(ww) * density - static_cast<float>(w)) > 1.5f) problems += " pixel size is not points*density;";
+      // find the bounding box of everything that is not the clear colour (20,23,31)
+      int x0 = w, x1 = -1, y0 = h, y1 = -1;
+      long covered = 0;
+      if (rendered) {
+        for (int y = 0; y < h; y++)
+          for (int x = 0; x < w; x++) {
+            const unsigned char *p = &px[(static_cast<size_t>(y) * w + x) * 4];
+            if (std::abs(p[0] - 20) > 3 || std::abs(p[1] - 23) > 3 || std::abs(p[2] - 31) > 3) {
+              covered++;
+              x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+            }
+          }
+        if (covered < static_cast<long>(w) * h / 100) problems += " cube not drawn (almost blank);";
+        else {
+          const float cx = 0.5f * (x0 + x1) / w, cy = 0.5f * (y0 + y1) / h;
+          if (std::fabs(cx - 0.5f) > 0.05f || std::fabs(cy - 0.5f) > 0.05f) problems += " cube not centred;";
+        }
+      }
+      std::snprintf(detail, sizeof detail, "window %dx%d points x%.1f, pixels %dx%d, target %dx%d, cube covers %.0f%% centred at (%.2f,%.2f)",
+                    ww, wh, density, w, h, target_w, target_h, w * h ? 100.0 * covered / (static_cast<double>(w) * h) : 0.0,
+                    x1 >= 0 ? 0.5f * (x0 + x1) / w : -1.0f, y1 >= 0 ? 0.5f * (y0 + y1) / h : -1.0f);
+    }
+    const bool ok = problems.empty();
+    if (!ok) lc_failures++;
+    std::printf("lifecycle.%d.%s=%s (%s%s)\n", lc_index, st.name, ok ? "ok" : "FAIL", detail, problems.c_str());
+    std::fflush(stdout);
+    lc_index++;
+    lc_applied = false;
+  };
+
   bool running = true;
   int frame = 0;
   const Uint64 t0 = SDL_GetTicks();
@@ -324,9 +390,36 @@ int main(int argc, char **argv) {
         running = false;
     }
 
+    if (lifecycle) {
+      if (lc_index >= lc_count || SDL_GetTicks() > lc_deadline) {
+        if (lc_index < lc_count) { std::printf("lifecycle.timeout=FAIL (stopped at step %d)\n", lc_index); lc_failures++; }
+        running = false;
+        continue;
+      }
+      if (!lc_applied) {
+        const LcStep &st = lc_steps[lc_index];
+        switch (st.kind) {
+          case 1: SDL_SetWindowSize(window, st.w, st.h); break;
+          case 2: SDL_MinimizeWindow(window); break;
+          case 3: SDL_RestoreWindow(window); break;
+          case 4: SDL_SetWindowFullscreen(window, true); break;
+          case 5: SDL_SetWindowFullscreen(window, false); break;
+          default: break;
+        }
+        lc_applied = true;
+        lc_start = SDL_GetTicks();
+        lc_frames = 0;
+      }
+    }
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window, &w, &h);
-    if (w < 1 || h < 1) { SDL_Delay(16); continue; }
+    const bool lc_due = lifecycle && lc_applied && SDL_GetTicks() - lc_start >= lc_steps[lc_index].wait_ms && lc_frames >= 10;
+    if (w < 1 || h < 1) {
+      if (lc_due) lc_report(false, w, h, pixels, 0, 0);
+      SDL_Delay(16);
+      continue;
+    }
+    lc_frames++;
 #ifndef APP_NATIVE_GL
     if (w != target.w || h != target.h) {
       make_target(target, w, h);
@@ -364,7 +457,7 @@ int main(int argc, char **argv) {
 
 #ifdef APP_NATIVE_GL
     // Only read the back buffer when a screenshot of the last frame is wanted.
-    if (screenshot && maxFrames >= 0 && frame + 1 >= maxFrames) {
+    if (lc_due || (screenshot && maxFrames >= 0 && frame + 1 >= maxFrames)) {
       pixels.assign(static_cast<size_t>(w) * h * 4, 0);
       glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
     }
@@ -379,6 +472,13 @@ int main(int argc, char **argv) {
     SDL_RenderPresent(renderer2d);
 #endif
 
+    if (lc_due) {
+#ifdef APP_NATIVE_GL
+      lc_report(true, w, h, pixels, w, h);
+#else
+      lc_report(true, w, h, pixels, target.w, target.h);
+#endif
+    }
     frame++;
     if (maxFrames >= 0 && frame >= maxFrames) {
       if (screenshot) {
@@ -401,6 +501,7 @@ int main(int argc, char **argv) {
   }
 
   std::printf("rendered %d frame(s)\n", frame);
+  if (lifecycle) std::printf("lifecycle.result=%s (%d failure(s))\n", lc_failures ? "FAIL" : "ok", lc_failures);
 #ifdef APP_NATIVE_GL
   gl.destroy();  // also destroys the window
 #else

@@ -463,6 +463,13 @@ int main(int argc, char **argv) {
     }
     gl.swap();
 #else
+    // The read-back buffer, the FBO and the texture must all match the current pixel size (they are recreated
+    // together above). If they ever diverge, fail loudly instead of writing past the end of the buffer.
+    if (target.w != w || target.h != h || pixels.size() < static_cast<size_t>(w) * h * 4) {
+      std::fprintf(stderr, "internal error: read-back buffer/target do not match the window (%dx%d window, %dx%d target, %zu bytes)\n",
+                   w, h, target.w, target.h, pixels.size());
+      return 1;
+    }
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 
     SDL_UpdateTexture(tex, nullptr, pixels.data(), w * 4);

@@ -284,7 +284,9 @@ the target is the FBO and the SDL texture; on native it is the window's own fram
 hypothesis that the Zink path would keep a stale FBO or texture after a resize was **wrong**: the app already
 recreates both whenever `SDL_GetWindowSizeInPixels` changes. As a check that the test can fail, I disabled that
 recreation in a temporary build; the test then reported `FAIL ... render target does not match the window pixel size`
-at the first resize (that build was not kept).
+at the first resize (that build was not kept). That build then crashed with a segmentation fault
+in `glReadPixels`: the read-back buffer was smaller than the window. The app now checks the buffer and target
+sizes before the read-back and exits with code 1 and an "internal error" message instead (verified below).
 
 Things to know:
 - **The app keeps rendering while minimised.** SDL still reports a valid pixel size, so every frame is drawn and,
